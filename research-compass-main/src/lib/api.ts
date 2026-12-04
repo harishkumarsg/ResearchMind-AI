@@ -646,6 +646,51 @@ export async function deletePaper(paperId: string): Promise<void> {
   await response.json();
 }
 
+/** Shown when a failed re-index carries no message of the backend's own. */
+const REINDEX_FAILED_MESSAGE = "Re-indexing failed. Please try again.";
+
+export interface ReindexResult {
+  status: "success";
+  paper_id: string;
+  points: number;
+}
+
+/**
+ * Re-indexes one of the user's own papers, named by its id: the backend
+ * reads its PDF again and replaces its passages and metadata, under the
+ * same claim and daily indexing allowance as a first index.
+ *
+ * A refusal carries the backend's own `detail` (busy, not found, failed
+ * partway). A usage-limit refusal (daily allowance spent, another index
+ * run in progress) carries an application-authored `message` instead, and
+ * that is shown. Anything else gets our own wording.
+ */
+export async function reindexPaper(paperId: string): Promise<ReindexResult> {
+  const response = await authFetch(
+    `${API_BASE_URL}/papers/${encodeURIComponent(paperId)}/reindex`,
+    { method: "POST" },
+  );
+  if (!response.ok) {
+    let message = REINDEX_FAILED_MESSAGE;
+    try {
+      const data = await response.json();
+      if (typeof data?.detail === "string" && data.detail) {
+        message = data.detail;
+      } else if (
+        typeof data?.code === "string" &&
+        typeof data?.message === "string" &&
+        data.message
+      ) {
+        message = data.message;
+      }
+    } catch {
+      // Not JSON: keep our own wording.
+    }
+    throw new Error(message);
+  }
+  return response.json();
+}
+
 // ============================================================
 // Paper Intelligence (read path)
 // ============================================================

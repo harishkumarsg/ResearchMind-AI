@@ -63,6 +63,45 @@ def normalize_dashes(text: str) -> str:
     return text.translate(_UNSUPPORTED_DASHES)
 
 
+#: A line that is only a References heading: "## References",
+#: "**References**", "References:", "5. References", "### V. References".
+_REFERENCES_HEADING = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:(?:\d+|[IVXivx]+)\.?\s+)?"
+    r"references\s*:?\s*(?:\*\*|__)?\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+_MARKDOWN_HEADING = re.compile(r"^\s*#{1,6}\s+\S")
+
+
+def strip_trailing_references(report: str) -> str:
+    """Remove a References section the model wrote at the end of a report.
+
+    Only a section that starts with a heading line and runs to the end of
+    the report is removed: the last References heading, provided no other
+    markdown heading follows it. The word "references" anywhere else,
+    such as in a sentence ("the references to prior work..."), leaves the
+    report untouched. The old rule cut everything after the first
+    occurrence of the word, wherever it was.
+
+    Export-path only, like normalize_dashes: the stored row is unchanged.
+    """
+    if not report:
+        return report
+
+    lines = report.split("\n")
+    heading = next(
+        (i for i in range(len(lines) - 1, -1, -1) if _REFERENCES_HEADING.match(lines[i])),
+        None,
+    )
+    if heading is None:
+        return report
+    if any(_MARKDOWN_HEADING.match(line) for line in lines[heading + 1:]):
+        return report
+
+    return "\n".join(lines[:heading]).rstrip()
+
+
 @router.get("/export-report")
 def export_report(
     response: Response,
@@ -123,15 +162,12 @@ def export_report(
             }
 
         # ==================================
-        # Remove AI References
+        # Remove AI References — only a trailing section under a
+        # References heading. The PDF builds its own References page
+        # from the persisted citations below.
         # ==================================
 
-        report = re.sub(
-            r"(#+\s*)?references.*",
-            "",
-            report,
-            flags=re.IGNORECASE | re.DOTALL
-        )
+        report = strip_trailing_references(report)
 
         # ==================================
         # Render-safe dashes — see normalize_dashes(). Applied here so

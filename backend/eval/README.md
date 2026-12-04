@@ -169,6 +169,19 @@ paper's chunk fingerprint. It exits non-zero on any difference.
 on both sets. It checks the code. It is not a new measurement, it changes nothing in the
 test results above, and it is left out of the compare files.
 
+**Scope of the implementation check.** A paper's chunk fingerprint covers the
+embedding model and, for every chunk in order, its text, page and `chunk_id`. It is read
+from the points stored in each run's own index (`eval/cache/qdrant-production` against
+`eval/cache/qdrant-no-refs`). Paper-level metadata (authors, keywords, abstract) is not in
+the fingerprint, because it is stored with each chunk only for display and is never
+embedded, searched or scored. So a change to the metadata extractor alone does not count
+as a difference. The remaining payload fields are either fixed by the paper (source,
+paper, ids) or compared through the per-paper index counts. This scope was narrowed on
+2026-12-04, when the author and keyword extractor changed: until then the fingerprint
+hashed the whole chunk payload, so metadata changes showed up as differences even though
+retrieval was unchanged. The committed `impl-check-*` results were produced under the old
+full-payload scope and have not been re-run or changed.
+
 Production's filter differs from the measured `classify_page` in one way: citation density
 is applied only to the run of pages directly after a References heading, so related-work
 pages and appendices after the reference list are never dropped. On these five papers both
