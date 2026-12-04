@@ -2,12 +2,13 @@ import os
 import tempfile
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from qdrant_client.models import FieldCondition, Filter, MatchValue, PointIdsList, PointStruct
 from sqlalchemy.orm import Session
 
 from typing import Callable, Optional
 
+from app.api.paper_file import resolve_owned_paper
 from app.core import limits as limits_config
 from app.core.limits import QuotaExceeded
 from app.core.providers import classify_provider_error
@@ -36,6 +37,70 @@ router = APIRouter()
 #: shown in the UI; a provider failure already has a neutral classified
 #: message, and anything unclassified must not arrive as str(e).
 INDEXING_FAILED_DETAIL = "Processing this paper failed. Please try again."
+
+#: POST /papers/{paper_id}/reindex. Statuses a re-index may start from:
+#: an indexed paper, and a failed one, so that a re-index which failed
+#: after touching the vectors can be retried from the same button.
+REINDEXABLE_STATUSES = ("indexed", "failed")
+
+#: Every re-index response below is authored here, like delete_paper's.
+REINDEX_BUSY_DETAILS = {
+    "uploading": "This paper is still being uploaded — try again shortly",
+    "uploaded": "This paper has not been indexed yet. Index it from the upload page first.",
+    "indexing": "This paper is already being indexed — try again shortly",
+    "deleting": "This paper is being removed and cannot be re-indexed",
+}
+REINDEX_BUSY_DETAIL = "This paper is busy — try again shortly"
+#: Nothing had been written: the paper keeps the index it had.
+REINDEX_KEPT_DETAIL = "Re-indexing failed, so the paper keeps its existing index. Please try again."
+#: The run failed after it began replacing the vectors.
+REINDEX_FAILED_DETAIL = "Re-indexing failed partway. Use Re-index to try again."
+
+
+class _IndexClaim:
+    """This request's claim on one paper for the length of one index run
+    (app/services/paper_lifecycle.py). The token is renewed immediately
+    before the paper's points are first touched, and every later status
+    write is conditioned on it."""
+
+    def __init__(self, db: Session, paper_uuid: uuid.UUID, owner_uuid: uuid.UUID, token):
+        self.db = db
+        self.paper_uuid = paper_uuid
+        self.owner_uuid = owner_uuid
+        self.token = token
+        self.point_ids: list = []
+        #: True once the claim was confirmed for the vector writes: from
+        #: here on, this paper's previous points may already be gone.
+        self.writing = False
+
+    def confirm(self, point_ids) -> None:
+        """index_one_paper's before_vector_writes hook."""
+        renewed = paper_lifecycle.renew(
+            self.db, self.paper_uuid, self.owner_uuid, "indexing", self.token
+        )
+        if renewed is None:
+            raise paper_lifecycle.ClaimLost()
+        self.token = renewed
+        self.point_ids = list(point_ids)
+        self.writing = True
+
+    def finish(self, to_status: str, status_detail: Optional[str] = None) -> bool:
+        return paper_lifecycle.transition(
+            self.db,
+            self.paper_uuid,
+            self.owner_uuid,
+            "indexing",
+            self.token,
+            to_status=to_status,
+            status_detail=status_detail,
+        )
+
+
+def _failure_detail(exc: Exception) -> str:
+    """Neutral wording for a failed run: a provider failure's classified
+    message, anything else INDEXING_FAILED_DETAIL — never str(exc)."""
+    provider_failure = classify_provider_error(exc)
+    return provider_failure.message if provider_failure is not None else INDEXING_FAILED_DETAIL
 
 
 def _clear_existing_points_for_paper(paper_id: str, owner_id: str) -> None:
@@ -289,28 +354,8 @@ def index_document(
             if token is None:
                 continue
 
-            claim = {"token": token, "point_ids": []}
-
-            def confirm_claim(point_ids, claim=claim, paper_uuid=paper_uuid):
-                # Immediately before this paper's points are touched.
-                renewed = paper_lifecycle.renew(
-                    db, paper_uuid, owner_uuid, "indexing", claim["token"]
-                )
-                if renewed is None:
-                    raise paper_lifecycle.ClaimLost()
-                claim["token"] = renewed
-                claim["point_ids"] = list(point_ids)
-
-            def finish(to_status, status_detail=None, claim=claim, paper_uuid=paper_uuid):
-                return paper_lifecycle.transition(
-                    db,
-                    paper_uuid,
-                    owner_uuid,
-                    "indexing",
-                    claim["token"],
-                    to_status=to_status,
-                    status_detail=status_detail,
-                )
+            claim = _IndexClaim(db, paper_uuid, owner_uuid, token)
+            finish = claim.finish
 
             try:
                 points_written = index_one_paper(
@@ -318,7 +363,7 @@ def index_document(
                     before_provider_work=lambda: charge_quota(
                         owner_id, limits_config.INDEX_RUN
                     ),
-                    before_vector_writes=confirm_claim,
+                    before_vector_writes=claim.confirm,
                 )
             except paper_lifecycle.ClaimLost:
                 # Taken over before any vector was written: nothing to undo.
@@ -339,12 +384,7 @@ def index_document(
                 # A provider failure is recorded with neutral wording, since
                 # status_detail is shown to the user; any other failure keeps
                 # its existing, application-authored message.
-                provider_failure = classify_provider_error(e)
-                detail = (
-                    provider_failure.message
-                    if provider_failure is not None
-                    else INDEXING_FAILED_DETAIL
-                )
+                detail = _failure_detail(e)
                 if finish("failed", detail):
                     failed.append({"paper_id": paper_id, "error": detail})
                 continue
@@ -355,7 +395,7 @@ def index_document(
                 # The claim expired while the points were being written and
                 # a deletion took the paper over. Remove what this run wrote
                 # so nothing outlives the paper.
-                _discard_points(claim["point_ids"])
+                _discard_points(claim.point_ids)
 
         # Nothing at all got through: report it as the limit rejection it
         # is, rather than a "success" with zero papers, which the frontend
@@ -373,4 +413,112 @@ def index_document(
         # Additive field: papers left pending because the daily indexing
         # allowance ran out partway through this batch.
         "skipped": skipped,
+    }
+
+
+def _refuse_reindex(db: Session, paper_uuid: uuid.UUID, owner_uuid: uuid.UUID):
+    """The paper could not be claimed, or its claim was taken over: gone,
+    or another request holds it."""
+    current = paper_lifecycle.current_status(db, paper_uuid, owner_uuid)
+    if current is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    raise HTTPException(
+        status_code=409, detail=REINDEX_BUSY_DETAILS.get(current, REINDEX_BUSY_DETAIL)
+    )
+
+
+@router.post("/papers/{paper_id}/reindex")
+def reindex_paper(
+    paper_id: str,
+    owner_id: str = Depends(precheck_index_run),
+    db: Session = Depends(get_db_session),
+):
+    """Re-indexes ONE of the caller's own papers, named by its id: its PDF
+    is read again from Storage and its vectors are replaced, so a change to
+    the indexer (metadata extraction, chunking, the reference filter)
+    reaches a paper indexed before it, with no SQL or console.
+
+    The same protocol and the same allowance as /index-document:
+      * owner-only. The paper is looked up by its id AND the owner from the
+        verified JWT; a malformed id, an unknown id and another owner's id
+        all get the same 404.
+      * the indexing slot is taken before anything is claimed or charged,
+        so a "busy" answer costs nothing and changes nothing.
+      * the paper is claimed from 'indexed' (or 'failed') to 'indexing'
+        with one conditional UPDATE, so no delete, upload or other index
+        run can interleave with it. While it runs the paper is not
+        'indexed', so Ask and the paper page leave it out, as during its
+        first index.
+      * one INDEX_RUN unit is charged immediately before the first
+        embedding call, by index_one_paper's own hook.
+      * the claim is confirmed immediately before the paper's points are
+        touched, and the paper is marked 'indexed' only under it.
+
+    A failure before any point was touched keeps the previous index: the
+    paper goes back to the status it had. Only a failure after its points
+    began to be replaced marks it 'failed', which can be re-indexed here.
+    """
+    paper = resolve_owned_paper(db, owner_id, paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    # Read before anything commits: the row expires on commit.
+    paper_uuid, owner_uuid = paper.id, paper.owner_id
+    from_status, from_detail = paper.status, paper.status_detail
+    if from_status not in REINDEXABLE_STATUSES:
+        raise HTTPException(
+            status_code=409, detail=REINDEX_BUSY_DETAILS.get(from_status, REINDEX_BUSY_DETAIL)
+        )
+
+    with indexing_slot():
+        token = paper_lifecycle.claim(
+            db,
+            paper_uuid,
+            owner_uuid,
+            from_status=from_status,
+            to_status="indexing",
+            status_detail=None,
+        )
+        if token is None:
+            _refuse_reindex(db, paper_uuid, owner_uuid)
+
+        claim = _IndexClaim(db, paper_uuid, owner_uuid, token)
+
+        try:
+            points_written = index_one_paper(
+                paper,
+                before_provider_work=lambda: charge_quota(owner_id, limits_config.INDEX_RUN),
+                before_vector_writes=claim.confirm,
+            )
+        except paper_lifecycle.ClaimLost:
+            # Taken over before any vector was written: nothing to undo.
+            _refuse_reindex(db, paper_uuid, owner_uuid)
+        except QuotaExceeded:
+            # Raised before any embedding was requested: nothing was spent
+            # or touched, and the paper keeps the index it had.
+            claim.finish(from_status, from_detail)
+            raise
+        except Exception as exc:
+            print(f"Re-index did not complete: {type(exc).__name__}")
+            detail = _failure_detail(exc)
+            if claim.writing:
+                claim.finish("failed", detail)
+                raise HTTPException(status_code=502, detail=REINDEX_FAILED_DETAIL)
+            if from_status == "failed":
+                claim.finish("failed", detail)
+            else:
+                claim.finish(from_status, from_detail)
+            raise HTTPException(status_code=502, detail=REINDEX_KEPT_DETAIL)
+
+        if not claim.finish("indexed"):
+            # The claim expired while the points were being written and a
+            # deletion took the paper over: remove exactly what this run
+            # wrote, so nothing outlives the paper.
+            _discard_points(claim.point_ids)
+            _refuse_reindex(db, paper_uuid, owner_uuid)
+
+    return {
+        "status": "success",
+        "paper_id": str(paper_uuid),
+        "points": points_written,
     }

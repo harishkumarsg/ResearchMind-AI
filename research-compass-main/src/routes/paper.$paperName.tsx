@@ -7,6 +7,7 @@ import {
   GitCompare,
   Loader2,
   MessageSquare,
+  RefreshCw,
   Sparkles,
   Tag,
   Trash2,
@@ -24,6 +25,7 @@ import {
   getPapersDetailed,
   summarizePaper,
   deletePaper,
+  reindexPaper,
   retryUnlessRateLimited,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -104,6 +106,9 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const [deleteError, setDeleteError] = useState("");
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexError, setReindexError] = useState("");
+  const [reindexNotice, setReindexNotice] = useState("");
 
   const {
     data: details,
@@ -138,6 +143,13 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
   const papersWithThisTitle = (libraryPapers ?? []).filter((p) => p.title === paperName);
   const deleteTargetId = papersWithThisTitle.length === 1 ? papersWithThisTitle[0].paper_id : null;
   const titleIsShared = papersWithThisTitle.length > 1;
+  // Re-index names the paper the same way Delete does: by the library's id,
+  // only when the title names exactly one paper, and only one at rest.
+  const reindexTarget =
+    papersWithThisTitle.length === 1 &&
+    (papersWithThisTitle[0].status === "indexed" || papersWithThisTitle[0].status === "failed")
+      ? papersWithThisTitle[0].paper_id
+      : null;
 
   const handleSummarize = async () => {
     setSummarizing(true);
@@ -189,6 +201,39 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
     }
   };
 
+  const handleReindex = async () => {
+    if (!reindexTarget || reindexing) return;
+    if (
+      !confirm(
+        `Re-index "${paperName.replace(/_/g, " ")}"?\n\nThe PDF is read again and its passages, authors and keywords are replaced. This uses one of today's indexing runs and can take a minute.`,
+      )
+    )
+      return;
+    setReindexing(true);
+    setReindexError("");
+    setReindexNotice("");
+    try {
+      const result = await reindexPaper(reindexTarget);
+      setReindexNotice(`Re-indexed: ${result.points} passages.`);
+      // Everything read from the old index is read again: this paper's
+      // details (authors, keywords, passages), its analysis and evidence
+      // (now marked as made before the re-index), and search results.
+      qc.invalidateQueries({ queryKey: queryKeys.paperDetails(userId, paperName), exact: true });
+      qc.invalidateQueries({ queryKey: queryKeys.paperIntelligence(userId, reindexTarget) });
+      qc.invalidateQueries({ queryKey: queryKeys.paperEvidence(userId, reindexTarget) });
+      qc.invalidateQueries({ queryKey: queryKeys.searchAll() });
+    } catch (err: unknown) {
+      setReindexError(err instanceof Error ? err.message : "Re-indexing failed.");
+    } finally {
+      setReindexing(false);
+      // Its status is read again either way: a re-index that failed partway
+      // leaves it "failed", and the sidebar must show that.
+      qc.invalidateQueries({ queryKey: queryKeys.papersDetailed(userId) });
+      qc.invalidateQueries({ queryKey: queryKeys.papers(userId) });
+      qc.invalidateQueries({ queryKey: queryKeys.stats(userId) });
+    }
+  };
+
   const displayName = paperName.replace(/_/g, " ");
 
   return (
@@ -203,6 +248,20 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
               <GitCompare className="mr-1.5 h-3.5 w-3.5" />
               Compare
             </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleReindex}
+            disabled={!reindexTarget || reindexing}
+            title="Read the PDF again and rebuild this paper's index"
+          >
+            {reindexing ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            {reindexing ? "Re-indexing…" : "Re-index"}
           </Button>
           <Button variant="destructive" size="sm" onClick={handleDelete} disabled={!deleteTargetId}>
             <Trash2 className="mr-1.5 h-3.5 w-3.5" />
@@ -223,6 +282,26 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
         <div className="mb-6 flex items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
           <AlertCircle className="h-4 w-4 shrink-0" />
           {deleteError}
+        </div>
+      )}
+
+      {reindexError && (
+        <div
+          role="alert"
+          className="mb-6 flex items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {reindexError}
+        </div>
+      )}
+
+      {reindexNotice && (
+        <div
+          role="status"
+          className="mb-6 flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground"
+        >
+          <RefreshCw className="h-4 w-4 shrink-0" />
+          {reindexNotice}
         </div>
       )}
 
