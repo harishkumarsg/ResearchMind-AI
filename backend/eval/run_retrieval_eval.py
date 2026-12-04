@@ -62,6 +62,9 @@ indexer with drop_references=False, so they reproduce what was measured.
 is (reference filter on, production MAX_CONTEXT, RERANK_ENABLED unset) and
 checks that it reproduces no-refs-ctx6000-rerank-off field by field; it
 exits non-zero on any difference and is left out of the compare files.
+Its chunk fingerprint covers what retrieval uses (embedding model, chunk
+text, page, chunk_id) and not paper-level metadata (authors, keywords,
+abstract); see CHUNK_FINGERPRINT_FIELDS and eval/README.md.
 
 Usage, from backend/, with the production venv:
     python eval/run_retrieval_eval.py [--variant baseline]
@@ -794,6 +797,41 @@ CHECKED_ITEM_FIELDS = ("id", "type", "gold", "gold_level", "library_question", "
                        "context", "metrics")
 CHECKED_INDEX_FIELDS = ("pages", "chunks", "indexed_pages", "page_classes")
 
+#: Implementation-check scope: the per-paper chunk fingerprint covers the
+#: embedding model and, for every chunk in order, these payload fields: what is
+#: embedded and what the scored (paper, page, chunk id) lists are made of.
+#: Paper-level metadata (authors, keywords, abstract) is payload only, never
+#: embedded, searched or scored, so a metadata extractor change does not count
+#: as a difference. The other payload fields are fixed by the paper (source,
+#: paper, paper_id, owner_id) or compared through the index counts (total_pages,
+#: chunk_count). The index manifests still hash the whole payload, because
+#: they decide when a paper's stored points must be rewritten.
+CHUNK_FINGERPRINT_FIELDS = ("text", "page", "chunk_id")
+
+
+def chunk_fingerprint(model, chunks):
+    return _digest({"model": model,
+                    "chunks": [{f: c.get(f) for f in CHUNK_FINGERPRINT_FIELDS} for c in chunks]})
+
+
+def stored_chunks(app, client, paper_name):
+    """The payloads one eval index store holds for a paper, in chunk order
+    (index_papers gives chunk i the point id uuid5(paper id/i))."""
+    paper_id = paper_uuid(paper_name)
+    paper_filter = app.Filter(must=[
+        app.FieldCondition(key="paper_id", match=app.MatchValue(value=paper_id)),
+        app.FieldCondition(key="owner_id", match=app.MatchValue(value=OWNER_ID)),
+    ])
+    count = client.count(collection_name=_collection(EVAL_COLLECTION),
+                         count_filter=paper_filter, exact=True).count
+    if not count:
+        return None
+    ids = [str(uuid.uuid5(EVAL_NAMESPACE, f"{paper_id}/{i}")) for i in range(count)]
+    found = {str(pt.id): pt.payload for pt in client.retrieve(
+        collection_name=_collection(EVAL_COLLECTION), ids=ids, with_payload=True, with_vectors=False)}
+    # A missing id leaves a gap, which changes the fingerprint.
+    return [found.get(i, {}) for i in ids]
+
 
 def _differences(path, got, want, out):
     if isinstance(got, dict) and isinstance(want, dict):
@@ -806,10 +844,11 @@ def _differences(path, got, want, out):
         out.append(f"{path}: {json.dumps(got)} != {json.dumps(want)}")
 
 
-def implementation_check(run, reference_name, split, index_kind):
+def implementation_check(app, run, reference_name, split, index_kind):
     """Every result field of this run against the measured run it must
-    reproduce, plus the chunk fingerprints of both indexes (model and every
-    chunk payload, so equal fingerprints mean byte-identical chunks)."""
+    reproduce, plus each paper's chunk fingerprint in both index stores
+    (embedding model, chunk text, page and chunk_id: CHUNK_FINGERPRINT_FIELDS),
+    read from the points the two stores hold."""
     ref_path = RESULTS_DIR / f"{reference_name}-{split}.json"
     ref = json.loads(ref_path.read_text(encoding="utf-8"))
     run = json.loads(json.dumps(run))  # compare both in their stored JSON form
@@ -831,13 +870,26 @@ def implementation_check(run, reference_name, split, index_kind):
                          ref["index"].get(paper, {}).get(field), diffs)
 
     reference_index = VARIANTS[reference_name]["index"]
-    manifests = {}
-    for kind in (index_kind, reference_index):
-        suffix = "" if kind == "full" else f"-{kind}"
-        manifests[kind] = json.loads((CACHE_DIR / f"index_manifest{suffix}.json").read_text(encoding="utf-8"))
-    fingerprints = {paper: {"this": manifests[index_kind].get(paper),
-                            "reference": manifests[reference_index].get(paper)}
-                    for paper in run["index"]}
+    reference_dir = CACHE_DIR / INDEX_STORES[reference_index]
+    this_client = app.vector_store.client
+    reference_client = None
+    if reference_index == index_kind:
+        reference_client = this_client
+    elif reference_dir.is_dir():  # never create an empty store
+        reference_client = app.QdrantClient(path=str(reference_dir))
+
+    def fingerprint(client, model, paper):
+        chunks = stored_chunks(app, client, paper) if client is not None else None
+        return chunk_fingerprint(model, chunks) if chunks else None
+
+    try:
+        fingerprints = {paper: {"this": fingerprint(this_client, run["settings"]["embed_model"], paper),
+                                "reference": fingerprint(reference_client, ref["settings"]["embed_model"],
+                                                         paper)}
+                        for paper in run["index"]}
+    finally:
+        if reference_client is not None and reference_client is not this_client:
+            reference_client.close()
     for paper, fp in fingerprints.items():
         if fp["this"] is None or fp["this"] != fp["reference"]:
             diffs.append(f"chunk fingerprint {paper}: {fp['this']} != {fp['reference']}")
@@ -845,8 +897,10 @@ def implementation_check(run, reference_name, split, index_kind):
         "reference_run": f"{reference_name}-{split}",
         "compared": {"run": list(CHECKED_RUN_FIELDS), "settings": list(CHECKED_SETTINGS),
                      "items": list(CHECKED_ITEM_FIELDS), "index": list(CHECKED_INDEX_FIELDS),
-                     "chunk_fingerprints": f"eval/cache/index_manifest-{index_kind}.json vs "
-                                           f"index_manifest-{reference_index}.json"},
+                     "chunk_fingerprints": f"embed_model + chunk {', '.join(CHUNK_FINGERPRINT_FIELDS)}, "
+                                           f"stored points of eval/cache/{INDEX_STORES[index_kind]} vs "
+                                           f"eval/cache/{INDEX_STORES[reference_index]}",
+                     "not_in_chunk_fingerprints": "paper-level metadata (authors, keywords, abstract)"},
         "chunk_fingerprints": fingerprints,
         "identical": not diffs,
         "differences": diffs,
@@ -865,7 +919,12 @@ def implementation_check_markdown(check):
         "question's vector, rerank and context lists (paper, page, chunk id, score, rank), its "
         "metrics, the aggregate metrics, cross-paper and unanswerable tables, page-class shares, "
         "worst misses, the retrieval settings, the per-paper index counts and page classes, and "
-        "each paper's chunk fingerprint (embedding model and every chunk payload).",
+        "each paper's chunk fingerprint (embedding model, and each chunk's text, page and chunk id, "
+        "read from both index stores).",
+        "",
+        "Scope: paper-level metadata (authors, keywords, abstract) is not in the chunk fingerprint. "
+        "It is payload only, never embedded, searched or scored, so a change to the metadata "
+        "extractor does not count as a difference here.",
         "",
         "| Paper | Chunk fingerprint (this run) | Same as reference |",
         "|---|---|---|",
@@ -1090,7 +1149,8 @@ def main(argv=None):
         embedder=embedder, reranker=reranker, vector_store=vector_store,
         is_library_question=is_library_question, extract_pdf_pages=extract_pdf_pages,
         Filter=Filter, FieldCondition=FieldCondition, MatchValue=MatchValue,
-        PointStruct=PointStruct, classify_page=check_questions.classify_page,
+        PointStruct=PointStruct, QdrantClient=QdrantClient,
+        classify_page=check_questions.classify_page,
         clean_text=clean_text, reference_filter=reference_filter)
 
     pdfs = sorted(Path(args.papers).glob("*.pdf"))
@@ -1291,7 +1351,7 @@ def main(argv=None):
         "items": items,
     }
     if variant.get("matches"):
-        run["implementation_check"] = implementation_check(run, variant["matches"], split,
+        run["implementation_check"] = implementation_check(app, run, variant["matches"], split,
                                                            variant["index"])
     RESULTS_DIR.mkdir(exist_ok=True)
     (RESULTS_DIR / f"{run_name}.json").write_text(json.dumps(run, indent=1), encoding="utf-8")
