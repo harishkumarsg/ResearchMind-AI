@@ -338,5 +338,78 @@ class TestSourceHasNoFallbackPaths(unittest.TestCase):
         self.assertNotIn('f"latest_sources_{owner_id}.txt"', source)
 
 
+class TestStripTrailingReferences(unittest.TestCase):
+    """Only a trailing References section under a heading line is removed.
+    The old rule deleted everything after the first word "references"
+    anywhere in the report."""
+
+    def strip(self, report):
+        return export_module.strip_trailing_references(report)
+
+    def test_word_in_a_sentence_keeps_the_rest_of_the_report(self):
+        report = (
+            "## Findings\nThe paper's references to prior work are thin.\n"
+            "## Limitations\nSmall dataset."
+        )
+        self.assertEqual(self.strip(report), report)
+
+    def test_trailing_heading_section_is_removed(self):
+        for heading in ("## References", "### References", "# REFERENCES",
+                        "**References**", "References", "References:",
+                        "## 5. References", "### V. References"):
+            with self.subTest(heading=heading):
+                report = f"## Findings\nBody.\n\n{heading}\n- [1] Paper A, p. 3\n- [2] Paper B"
+                self.assertEqual(self.strip(report), "## Findings\nBody.")
+
+    def test_heading_with_trailing_text_is_not_a_heading(self):
+        report = "## Findings\nBody.\nReferences are listed in the appendix of each paper."
+        self.assertEqual(self.strip(report), report)
+
+    def test_references_heading_followed_by_another_section_is_kept(self):
+        report = "## References\n- [1] A\n## Conclusion\nDone."
+        self.assertEqual(self.strip(report), report)
+
+    def test_only_the_last_references_section_is_removed(self):
+        report = (
+            "## Findings\nBody mentions references.\n"
+            "## References\n- [1] A\n"
+            "## Discussion\nMore.\n"
+            "## References\n- [2] B"
+        )
+        self.assertEqual(
+            self.strip(report),
+            "## Findings\nBody mentions references.\n## References\n- [1] A\n## Discussion\nMore.",
+        )
+
+    def test_no_heading_and_empty_input(self):
+        self.assertEqual(self.strip("Plain body."), "Plain body.")
+        self.assertEqual(self.strip(""), "")
+
+
+class TestExportKeepsTextAroundTheWordReferences(ExportReportTestCase):
+
+    def test_text_after_the_word_references_reaches_the_pdf(self):
+        self.seed_report(
+            OWNER_A,
+            "q",
+            "## Findings\nSeveral references to earlier detectors.\n"
+            "## Limitations\nLIMITATIONS BODY\n\n## References\n- MODEL WRITTEN REF",
+            [{"paper": "Paper A", "source": "a.pdf", "page": 2}],
+        )
+        self.authenticate_as(OWNER_A)
+
+        patcher, recorded = self.capture_pdf_text()
+        with patcher:
+            resp = self.client.get("/export-report")
+
+        self.assertEqual(resp.status_code, 200)
+        rendered = "\n".join(recorded)
+        self.assertIn("Several references to earlier detectors.", rendered)
+        self.assertIn("LIMITATIONS BODY", rendered)
+        self.assertNotIn("MODEL WRITTEN REF", rendered)
+        # The export's own References page, from the persisted citations.
+        self.assertIn("Source: a.pdf", rendered)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
