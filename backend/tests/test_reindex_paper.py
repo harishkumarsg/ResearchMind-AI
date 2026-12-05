@@ -38,6 +38,7 @@ from app.api.index_document import (  # noqa: E402
     REINDEX_BUSY_DETAILS,
     REINDEX_FAILED_DETAIL,
     REINDEX_KEPT_DETAIL,
+    REINDEX_STILL_FAILED_DETAIL,
 )
 from app.core.indexing_slot import get_slot  # noqa: E402
 from app.core.limits import QuotaExceeded  # noqa: E402
@@ -215,7 +216,8 @@ class TestReindexFailures(ReindexTestCase):
     def test_a_failed_paper_that_fails_again_before_writing_stays_failed(self):
         paper = self.seed(status="failed", vectors=False, pdf=False, status_detail="old")
 
-        self.assert_refused(self.reindex(paper), 502, REINDEX_KEPT_DETAIL)
+        # It had no usable index, so the message does not say it keeps one.
+        self.assert_refused(self.reindex(paper), 502, REINDEX_STILL_FAILED_DETAIL)
 
         row = self.row(paper)
         self.assertEqual((row.status, row.status_detail), ("failed", INDEXING_FAILED_DETAIL))

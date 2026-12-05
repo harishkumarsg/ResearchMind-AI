@@ -5,7 +5,10 @@ extract_authors used to return the first capitalised line of the paper, which
 is its title ("EIAD: Explainable Industrial Anomaly Detection"), a journal
 header ("Vol. 16, No. 3, 2026, ...") or "Title Page". extract_keywords read
 only to the end of the heading's line, so a wrapped list was cut where the
-PDF broke it ("..., Large Vision-").
+PDF broke it ("..., Large Vision-"). extract_abstract read from the first
+"abstract" anywhere in the text to a Keywords heading, so it returned nothing
+for a paper without one, started inside an SSRN footer URL
+(".../abstract=5745634") and kept the dash of "Abstract—".
 
 The front matter below copies the layouts of the five retrieval-eval papers
 with invented names and titles:
@@ -30,6 +33,7 @@ if BACKEND_DIR not in sys.path:
 import tests  # noqa: E402,F401 — hermetic bootstrap; must precede every app import
 
 from app.services.metadata_extractor import (  # noqa: E402
+    ABSTRACT_MAX_CHARS,
     AUTHORS_MAX_CHARS,
     KEYWORDS_MAX_CHARS,
     UNKNOWN_AUTHORS,
@@ -241,13 +245,150 @@ class TestExtractKeywords(unittest.TestCase):
         self.assertIn(out.split(" ")[-1], words.split(" "))
 
 
-class TestAbstractUnchanged(unittest.TestCase):
-    """extract_abstract is untouched by this change."""
+IEEE_ABSTRACT = """ACME: Widget Fault Detection
+Alice Moreno1, Bao Tran1
+1Northfield University
+Abstract—Widget fault detection is critical to
+ensure product quality. Although exist-
+ing methods work, large multi-
+modal models remain state-of-the-
+art and Vision-
+Language models help.
+Index Terms—Widget fault detection, Zero-shot Setting
+I. INTRODUCTION
+""" + BODY
 
-    def test_abstract_between_heading_and_keywords(self):
+NEURIPS_ABSTRACT = """Towards Explainable Widget Fault Detection
+Farah Haddad1
+Gustavo Lima1
+Abstract
+Widget fault detection demands precise reasoning over fine-grained de-
+fect patterns. The code will be publicly available at
+https://github.com/example/widgets.
+1
+Introduction
+Widget faults are common.
+""" + BODY + """
+Paper Checklist
+Question: Do the main claims made in the abstract and introduction accurately reflect the
+paper's contributions and scope?
+"""
+
+CVPR_ABSTRACT = """Reasoning-Driven Fault Detection
+Jonas Berg1
+{jonas}@southgate.edu
+Abstract
+Multimodal models have recently
+demonstrated remarkable abili-
+ties for widget detection.
+Code is available at
+https://github.com/example/widgets.
+1. Introduction
+Widget detection matters.
+""" + BODY
+
+SSRN_ABSTRACT = """Title Page
+Author names:
+Quinn Abdul Rahman a,*
+This preprint research paper has not been peer reviewed. Electronic copy available at: https://ssrn.com/abstract=1234567
+Preprint not peer reviewed
+
+Language Meets Widgets: A Guided Multimodal Framework
+Abstract
+Widget detection is critical for reliabil-
+ity across factories.
+Keywords: Visual Language Models, Anomaly segmentation,
+Industrial Data
+Preprint submitted to Journal of Widget Integration
+This preprint research paper has not been peer reviewed. Electronic copy available at: https://ssrn.com/abstract=1234567
+Preprint not peer reviewed
+
+1. Introduction
+""" + BODY
+
+
+class TestExtractAbstract(unittest.TestCase):
+
+    def test_ieee_dash_heading_with_index_terms(self):
+        # No leading dash; "exist-ing" and "multi-modal" are rejoined,
+        # "state-of-the-art" and "Vision-Language" keep their hyphens.
         self.assertEqual(
-            extract_abstract("Abstract\nWe study\nwidgets.\nKeywords: a, b"),
-            "We study widgets. ",
+            extract_abstract(IEEE_ABSTRACT),
+            "Widget fault detection is critical to ensure product quality. "
+            "Although existing methods work, large multimodal models remain "
+            "state-of-the-art and Vision-Language models help.",
+        )
+
+    def test_no_keywords_ends_at_a_numbered_introduction_on_two_lines(self):
+        # The "1" line before "Introduction" is not part of the abstract, and
+        # the checklist's "the abstract and introduction" is never the heading.
+        self.assertEqual(
+            extract_abstract(NEURIPS_ABSTRACT),
+            "Widget fault detection demands precise reasoning over fine-grained "
+            "defect patterns. The code will be publicly available at "
+            "https://github.com/example/widgets.",
+        )
+
+    def test_no_keywords_ends_at_a_numbered_introduction(self):
+        self.assertEqual(
+            extract_abstract(CVPR_ABSTRACT),
+            "Multimodal models have recently demonstrated remarkable abilities "
+            "for widget detection. Code is available at "
+            "https://github.com/example/widgets.",
+        )
+
+    def test_uppercase_heading_ends_at_keywords_dash(self):
+        self.assertEqual(extract_abstract(JOURNAL_LAYOUT), "Inspection systems are opaque.")
+
+    def test_ssrn_footer_url_is_not_the_heading(self):
+        self.assertEqual(
+            extract_abstract(SSRN_ABSTRACT),
+            "Widget detection is critical for reliability across factories.",
+        )
+
+    def test_heading_variants(self):
+        for text in (
+            "Abstract. We study widgets.\n1 Introduction\n",
+            "Abstract: We study widgets.\nKeywords: a, b\n",
+            "ABSTRACT \nWe study widgets.\nI. INTRODUCTION\n",
+            "a b s t r a c t\nWe study widgets.\n1. Introduction\n",
+            "Abstract We study widgets.\n\nRunning head\n",
+            "Abstract\n\nWe study widgets.\n1 Background\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(extract_abstract(text + BODY), "We study widgets.")
+
+    def test_a_page_break_ends_an_abstract_without_markers(self):
+        text = "Abstract\nWidgets fail.\n\nJournal of Widgets 2026\nmore text\n" + BODY
+        self.assertEqual(extract_abstract(text), "Widgets fail.")
+
+    def test_abstract_inside_a_sentence_or_url_is_not_a_heading(self):
+        for text in (
+            "We read the\nabstract and introduction of each paper.\n",
+            "Available at: https://ssrn.com/abstract=1234567\n",
+            "This work studies abstract widgets.\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(extract_abstract(text + BODY), "")
+
+    def test_no_heading_returns_empty(self):
+        self.assertEqual(extract_abstract(BODY), "")
+
+    def test_a_late_heading_is_not_taken(self):
+        text = BODY + "\n" + "x" * 20000 + "\nAbstract\nAn appendix.\n"
+        self.assertEqual(extract_abstract(text), "")
+
+    def test_long_abstract_is_cut_after_a_whole_sentence(self):
+        text = "Abstract\n" + "This sentence is about widgets. " * 200
+        out = extract_abstract(text)
+        self.assertLessEqual(len(out), ABSTRACT_MAX_CHARS)
+        self.assertGreater(len(out), ABSTRACT_MAX_CHARS // 2)
+        self.assertTrue(out.endswith("widgets."), out[-40:])
+
+    def test_compound_keyword_broken_at_a_hyphen_keeps_it(self):
+        self.assertEqual(
+            extract_keywords("Keywords: state-of-the-\nart methods, widgets\n\n" + BODY),
+            "state-of-the-art methods, widgets",
         )
 
 

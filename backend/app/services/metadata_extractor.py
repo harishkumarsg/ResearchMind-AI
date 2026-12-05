@@ -5,27 +5,95 @@ import re
 # ABSTRACT
 # ---------------------------------------
 
+#: Longest abstract kept. A longer one is cut after its last whole sentence.
+ABSTRACT_MAX_CHARS = 2500
+
+#: The Abstract heading is looked for in this many leading characters only,
+#: so a later "Abstract" line (an appendix, a checklist) is never taken.
+_ABSTRACT_SEARCH_CHARS = 20000
+
+#: An "Abstract" heading at the start of a line: on a line of its own
+#: ("Abstract", "ABSTRACT", Elsevier's "a b s t r a c t"), or followed on the
+#: same line by a dash, colon or full stop ("Abstract—Industrial ...",
+#: "Abstract. We ...") or by a capitalised first word ("Abstract We ...").
+#: "abstract" inside a sentence, or in a URL such as an SSRN page footer
+#: ("...available at: https://ssrn.com/abstract=5745634"), is never the
+#: heading.
+_ABSTRACT_HEADING = re.compile(
+    r"^[ \t]*(?:abstract|a[ \t]b[ \t]s[ \t]t[ \t]r[ \t]a[ \t]c[ \t]t)"
+    r"(?:[ \t]*$|[ \t]*[:.\-–—][ \t]*|[ \t]+(?=(?-i:[A-Z])))",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+#: Where the abstract ends: the keyword list ("Keywords", "Index Terms",
+#: "CCS Concepts"), the first section ("1 Introduction", "I. INTRODUCTION",
+#: "Introduction", "1. Background"), or a blank line, which this text has
+#: only between pages, where a running header or footer would follow.
+_ABSTRACT_END = re.compile(
+    r"^[ \t]*(?:"
+    r"(?:key[ \t]*words|index[ \t]+terms|ccs[ \t]+concepts|acm[ \t]+reference[ \t]+format)\b"
+    r"|(?:(?:[IVX]+|\d+)\.?[ \t]+)?introduction[ \t]*$"
+    r"|(?:1\.?|I\.)[ \t]+(?-i:[A-Z])[^\n.]{0,60}$"
+    r"|$"
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+#: A line holding only a section number, left behind when the number and
+#: the heading were extracted as two lines ("1" then "Introduction").
+_SECTION_NUMBER_LINE = re.compile(r"^(?:[IVX]+|\d+)\.?$")
+
+_LEADING_SEPARATORS = re.compile(r"^[\s:.\-–—]+")
+
+
+def _cut_at_sentence(text, limit):
+    """At most limit characters: cut after the last full stop that leaves
+    at least half the limit, or failing that after the last whole word."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    cut = head.rfind(". ")
+    if cut >= limit // 2:
+        return head[:cut + 1]
+    cut = head.rfind(" ")
+    return (head[:cut] if cut > 0 else head).rstrip()
+
+
 def extract_abstract(text):
+    """The paper's abstract: the text after an "Abstract" heading near the
+    start of the paper, up to the keyword list, the first section heading or
+    a page break, whichever comes first. Without an end marker it is read
+    for at most ABSTRACT_MAX_CHARS. Wrapped lines are joined (a word broken
+    at a line-end hyphen is rejoined) and a dash or colon after the heading
+    is dropped. Returns "" when the paper has no Abstract heading."""
+    heading = _ABSTRACT_HEADING.search(text, 0, _ABSTRACT_SEARCH_CHARS)
+    if not heading:
+        return ""
 
-    match = re.search(
-        r"abstract\s*(.*?)(keywords|index terms)",
-        text,
-        re.IGNORECASE | re.DOTALL
-    )
+    start = heading.end()
+    window_end = min(len(text), start + 2 * ABSTRACT_MAX_CHARS)
+    end = window_end
+    pos = start
+    while True:
+        marker = _ABSTRACT_END.search(text, pos, window_end)
+        if not marker:
+            break
+        # A blank line right after a heading on its own line, before any
+        # abstract text, does not end the abstract.
+        if not text[start:marker.start()].strip():
+            pos = marker.end() + 1
+            continue
+        end = marker.start()
+        break
 
-    if match:
+    lines = [line.strip() for line in text[start:end].split("\n")]
+    lines = [line for line in lines if line]
+    while lines and _SECTION_NUMBER_LINE.match(lines[-1]):
+        lines.pop()
 
-        abstract = match.group(1)
-
-        abstract = re.sub(
-            r"\s+",
-            " ",
-            abstract
-        )
-
-        return abstract[:2500]
-
-    return ""
+    abstract = re.sub(r"\s+", " ", _join_wrapped(lines)).strip()
+    abstract = _LEADING_SEPARATORS.sub("", abstract)
+    return _cut_at_sentence(abstract, ABSTRACT_MAX_CHARS)
 
 
 # ---------------------------------------
@@ -59,14 +127,17 @@ _TERM_SEPARATORS = re.compile(r"[,;\u00b7\u2022]")
 def _join_wrapped(parts):
     """Joins wrapped lines. A line that ends in a hyphen was broken there:
     the hyphen stays before a capital ("Vision-" + "Language Model" gives
-    "Vision-Language Model") and is dropped before a lowercase letter
-    ("detec-" + "tion" gives "detection")."""
+    "Vision-Language Model") and after a word that already holds a hyphen
+    ("state-of-the-" + "art" gives "state-of-the-art"), and is dropped
+    before a lowercase letter ("detec-" + "tion" gives "detection")."""
     joined = ""
     for part in parts:
         if not joined:
             joined = part
         elif joined.endswith("-") and not joined.endswith(" -"):
-            joined = joined + part if part[:1].isupper() else joined[:-1] + part
+            last_word = joined.rsplit(" ", 1)[-1]
+            keep = part[:1].isupper() or "-" in last_word[:-1]
+            joined = joined + part if keep else joined[:-1] + part
         else:
             joined = f"{joined} {part}"
     return joined
