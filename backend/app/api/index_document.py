@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from qdrant_client.models import FieldCondition, Filter, MatchValue, PointIdsList, PointStruct
 from sqlalchemy.orm import Session
 
-from typing import Callable, Optional
+from typing import Callable, NoReturn, Optional
 
 from app.api.paper_file import resolve_owned_paper
 from app.core import limits as limits_config
@@ -53,6 +53,9 @@ REINDEX_BUSY_DETAILS = {
 REINDEX_BUSY_DETAIL = "This paper is busy — try again shortly"
 #: Nothing had been written: the paper keeps the index it had.
 REINDEX_KEPT_DETAIL = "Re-indexing failed, so the paper keeps its existing index. Please try again."
+#: Nothing had been written, but the paper was already 'failed': it had no
+#: usable index to keep, so it stays failed.
+REINDEX_STILL_FAILED_DETAIL = "Re-indexing failed again, so the paper is still marked as failed. Use Re-index to try again."
 #: The run failed after it began replacing the vectors.
 REINDEX_FAILED_DETAIL = "Re-indexing failed partway. Use Re-index to try again."
 
@@ -416,7 +419,7 @@ def index_document(
     }
 
 
-def _refuse_reindex(db: Session, paper_uuid: uuid.UUID, owner_uuid: uuid.UUID):
+def _refuse_reindex(db: Session, paper_uuid: uuid.UUID, owner_uuid: uuid.UUID) -> NoReturn:
     """The paper could not be claimed, or its claim was taken over: gone,
     or another request holds it."""
     current = paper_lifecycle.current_status(db, paper_uuid, owner_uuid)
@@ -506,8 +509,8 @@ def reindex_paper(
                 raise HTTPException(status_code=502, detail=REINDEX_FAILED_DETAIL)
             if from_status == "failed":
                 claim.finish("failed", detail)
-            else:
-                claim.finish(from_status, from_detail)
+                raise HTTPException(status_code=502, detail=REINDEX_STILL_FAILED_DETAIL)
+            claim.finish(from_status, from_detail)
             raise HTTPException(status_code=502, detail=REINDEX_KEPT_DETAIL)
 
         if not claim.finish("indexed"):
