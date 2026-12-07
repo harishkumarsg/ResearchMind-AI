@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { queryKeys } from "@/lib/query-keys";
+import { loadLastAnswer, saveLastAnswer } from "@/lib/last-answer";
 
 vi.mock("@/lib/supabase", () => ({
   getSupabaseClient: vi.fn(),
@@ -240,5 +241,91 @@ describe("AuthProvider — query cache isolation across users (D1)", () => {
     // It lands under A's key and is invisible under B's — the structural
     // half of the fix, independent of clearing.
     expect(queryClient.getQueryData(queryKeys.papers(USER_B_ID))).toBeUndefined();
+  });
+});
+
+describe("AuthProvider — the last Ask answer kept in this tab", () => {
+  const ENTRY = { question: "q", answer: "a", citations: [] };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    window.sessionStorage.clear();
+  });
+
+  async function mountSignedIn() {
+    const fake = makeFakeSupabase(sessionFor(USER_A_ID, "a@example.com"));
+    (getSupabaseClient as any).mockReturnValue(fake);
+    let signOut: () => Promise<void> = async () => {};
+    function Capture() {
+      signOut = useAuth().signOut;
+      return <Probe />;
+    }
+    renderWithQueryClient(
+      <AuthProvider>
+        <Capture />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+    return { fake, signOut: () => signOut() };
+  }
+
+  it("survives the initial session and a token refresh for the same user", async () => {
+    saveLastAnswer(USER_A_ID, ENTRY);
+    const { fake } = await mountSignedIn();
+
+    act(() => {
+      fake.auth._fireAuthStateChange("TOKEN_REFRESHED", sessionFor(USER_A_ID, "a@example.com"));
+    });
+
+    expect(loadLastAnswer(USER_A_ID)).toEqual(ENTRY);
+  });
+
+  it("is removed by signOut()", async () => {
+    saveLastAnswer(USER_A_ID, ENTRY);
+    const { signOut } = await mountSignedIn();
+
+    await act(async () => {
+      await signOut();
+    });
+
+    expect(loadLastAnswer(USER_A_ID)).toBeNull();
+  });
+
+  it("is removed on SIGNED_OUT", async () => {
+    saveLastAnswer(USER_A_ID, ENTRY);
+    const { fake } = await mountSignedIn();
+
+    act(() => {
+      fake.auth._fireAuthStateChange("SIGNED_OUT", null);
+    });
+
+    expect(loadLastAnswer(USER_A_ID)).toBeNull();
+  });
+
+  it("is removed when a different user signs in", async () => {
+    saveLastAnswer(USER_A_ID, ENTRY);
+    const { fake } = await mountSignedIn();
+
+    act(() => {
+      fake.auth._fireAuthStateChange("SIGNED_IN", sessionFor(USER_B_ID, "b@example.com"));
+    });
+
+    expect(loadLastAnswer(USER_A_ID)).toBeNull();
+    expect(Object.keys(window.sessionStorage)).toEqual([]);
+  });
+
+  it("is removed when the tab opens with no one signed in", async () => {
+    saveLastAnswer(USER_A_ID, ENTRY);
+    const fake = makeFakeSupabase(null);
+    (getSupabaseClient as any).mockReturnValue(fake);
+
+    renderWithQueryClient(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+
+    expect(loadLastAnswer(USER_A_ID)).toBeNull();
   });
 });
