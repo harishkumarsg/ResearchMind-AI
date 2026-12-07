@@ -512,6 +512,12 @@ def ask_stream(
                 and is_follow_up_question(question)
             )
 
+            # The paper a follow-up is locked to; see the search below. The
+            # paper page's own scope already names the paper.
+            lock_paper_id = ""
+            if is_followup and not scoped_paper_id and chat_state.current_paper_id is not None:
+                lock_paper_id = str(chat_state.current_paper_id)
+
             search_query = question
             if is_followup and chat_state.current_topic:
                 search_query = chat_state.current_topic + " " + question
@@ -568,15 +574,26 @@ def ask_stream(
                 must.append(
                     FieldCondition(key="paper_id", match=MatchAny(any=named_ids))
                 )
+            elif lock_paper_id:
+                # A follow-up searches inside the paper it follows up on.
+                # Filtering only AFTER a library-wide search kept that
+                # paper only when it happened to place in the top
+                # SEARCH_LIMIT hits: "what dataset does it use?" after a
+                # question about ETASR was answered from another paper whose
+                # dataset passages outranked ETASR's.
+                must.append(
+                    FieldCondition(key="paper_id", match=MatchValue(value=lock_paper_id))
+                )
 
-            owner_filter = Filter(must=must)
+            def search(conditions):
+                return client.query_points(
+                    collection_name=COLLECTION_NAME,
+                    query=query_vector,
+                    query_filter=Filter(must=conditions),
+                    limit=SEARCH_LIMIT,
+                ).points
 
-            results = client.query_points(
-                collection_name=COLLECTION_NAME,
-                query=query_vector,
-                query_filter=owner_filter,
-                limit=SEARCH_LIMIT,
-            ).points
+            results = search(must)
 
             # Only hits whose paper is one of this owner's indexed papers
             # become evidence (app/services/retrieval_guard.py). If that
@@ -585,6 +602,11 @@ def ask_stream(
             # the lookup's own error text never reaches the client.
             try:
                 results = keep_live_hits(owner_id, results)
+                if lock_paper_id and not results:
+                    # The followed-up paper has nothing usable (deleted,
+                    # being re-indexed): search the whole library, as an
+                    # unmatched lock always did.
+                    results = keep_live_hits(owner_id, search(must[:1]))
             except Exception as lookup_error:
                 print(f"Ask stream paper check failed: {type(lookup_error).__name__}")
                 failure = internal_error_payload()
