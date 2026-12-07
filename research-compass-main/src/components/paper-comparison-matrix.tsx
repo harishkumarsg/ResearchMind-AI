@@ -6,6 +6,7 @@ import {
   getPaperIntelligence,
   getPapersDetailed,
   INTELLIGENCE_SECTION_ORDER,
+  paperLabel,
   type IntelligenceEvidence,
   type IntelligenceSection,
   type IntelligenceSectionName,
@@ -219,6 +220,13 @@ export function PaperComparisonMatrix() {
   const titleOf = (paperId: string) =>
     selectable.find((p) => p.paper_id === paperId)?.title ?? "";
 
+  // What a selected paper is called on screen: its real title when found.
+  // titleOf stays the identity passed on to the evidence lookups.
+  const labelOf = (paperId: string) => {
+    const paper = selectable.find((p) => p.paper_id === paperId);
+    return paper ? paperLabel(paper) : "";
+  };
+
   // An id from the URL counts as a selection only once it is found in
   // this account's own paper list. A pasted id belonging to someone else
   // is therefore never even requested — the server would refuse it
@@ -246,10 +254,23 @@ export function PaperComparisonMatrix() {
     label: string;
     paperId: string;
     title: string;
+    name: string;
     query: ReturnType<typeof usePaperIntelligence>;
   }> = [
-    { label: "Paper A", paperId: paperAId, title: titleOf(paperAId), query: a },
-    { label: "Paper B", paperId: paperBId, title: titleOf(paperBId), query: b },
+    {
+      label: "Paper A",
+      paperId: paperAId,
+      title: titleOf(paperAId),
+      name: labelOf(paperAId),
+      query: a,
+    },
+    {
+      label: "Paper B",
+      paperId: paperBId,
+      title: titleOf(paperBId),
+      name: labelOf(paperBId),
+      query: b,
+    },
   ];
 
   return (
@@ -290,7 +311,7 @@ export function PaperComparisonMatrix() {
                   <option value="">Select a paper…</option>
                   {selectable.map((p) => (
                     <option key={p.paper_id} value={p.paper_id}>
-                      {p.title}
+                      {paperLabel(p)}
                     </option>
                   ))}
                 </select>
@@ -329,7 +350,7 @@ export function PaperComparisonMatrix() {
                       className="mt-1 truncate text-[13.5px] font-medium leading-snug tracking-tight"
                       title={col.title}
                     >
-                      {col.title}
+                      {col.name}
                     </div>
                   </div>
                 ))}

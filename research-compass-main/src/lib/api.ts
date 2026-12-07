@@ -563,7 +563,14 @@ export async function getPaperDetails(paperName: string): Promise<PaperDetails> 
 /** One paper and where it is in the upload -> index pipeline. */
 export interface PaperDetail {
   paper_id: string;
+  /** The uploaded file name. An identity, used in routes and lookups. */
   title: string;
+  /**
+   * The title read from the PDF, for display only (migration 0008).
+   * null: not looked for yet. "": looked for, none found. Absent from an
+   * API that predates it. Render with paperLabel(), never directly.
+   */
+  display_title?: string | null;
   status: "uploading" | "uploaded" | "indexing" | "indexed" | "failed" | "deleting";
   /**
    * Application-authored, never a raw exception. The backend writes only
@@ -585,6 +592,49 @@ export async function getPapersDetailed(): Promise<PaperDetail[]> {
     throw new Error(data.message || "Failed to fetch papers");
   }
   return (data.papers_detailed ?? []) as PaperDetail[];
+}
+
+/** A file name as it has always been shown: underscores read as spaces. */
+export function fileLabel(fileName: string): string {
+  return fileName.replace(/_/g, " ");
+}
+
+/**
+ * What a paper is called on screen: its real title when one was found,
+ * otherwise its file name. `title` stays the identity everywhere else.
+ */
+export function paperLabel(paper: Pick<PaperDetail, "title" | "display_title">): string {
+  const found = paper.display_title?.trim();
+  return found ? found : fileLabel(paper.title);
+}
+
+/** True while a paper's title has never been looked for. */
+export function needsTitleLookup(paper: PaperDetail): boolean {
+  return (
+    paper.display_title === null && (paper.status === "indexed" || paper.status === "uploaded")
+  );
+}
+
+export interface FindTitlesResult {
+  /** Papers read in this request. */
+  checked: number;
+  /** Of those, papers that now have a title. */
+  found: number;
+  /** Papers still never looked at. */
+  remaining: number;
+}
+
+/**
+ * Reads the real title of papers uploaded before titles were stored.
+ * Only page 1 (or 2) of each PDF is read: nothing is re-indexed.
+ */
+export async function findPaperTitles(): Promise<FindTitlesResult> {
+  const response = await authFetch(`${API_BASE_URL}/papers/find-titles`, { method: "POST" });
+  const data = await response.json();
+  if (data.status !== "success") {
+    throw new Error(data.message || "Failed to find paper titles");
+  }
+  return { checked: data.checked, found: data.found, remaining: data.remaining };
 }
 
 export async function getPapers(): Promise<string[]> {

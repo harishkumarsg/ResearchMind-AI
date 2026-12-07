@@ -38,7 +38,9 @@ vi.mock("@/lib/auth-context", () => ({
 
 vi.mock("@/lib/require-auth", () => ({ useRequireAuth: vi.fn() }));
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async () => ({
+  // The pure helpers (paperLabel, fileLabel, needsTitleLookup) stay real.
+  ...(await vi.importActual<any>("@/lib/api")),
   getDashboardStats: vi.fn(),
   getPapersDetailed: vi.fn(),
   getPapers: vi.fn().mockResolvedValue([]),

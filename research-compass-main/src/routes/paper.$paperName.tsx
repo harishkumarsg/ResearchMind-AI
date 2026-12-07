@@ -22,6 +22,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getPaperDetails,
+  fileLabel,
   getPapersDetailed,
   summarizePaper,
   deletePaper,
@@ -48,7 +49,7 @@ export const Route = createFileRoute("/paper/$paperName")({
     return Number.isFinite(raw) && raw >= 1 ? { page: Math.floor(raw) } : {};
   },
   head: ({ params }) => ({
-    meta: [{ title: `${params.paperName.replace(/_/g, " ")} · ResearchMind` }],
+    meta: [{ title: `${fileLabel(params.paperName)} · ResearchMind` }],
   }),
   component: PaperDetailsPage,
 });
@@ -143,6 +144,13 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
   const papersWithThisTitle = (libraryPapers ?? []).filter((p) => p.title === paperName);
   const deleteTargetId = papersWithThisTitle.length === 1 ? papersWithThisTitle[0].paper_id : null;
   const titleIsShared = papersWithThisTitle.length > 1;
+
+  // The title read from the PDF when this file name names exactly one
+  // paper and one was found; otherwise the file name, as before. The
+  // file name stays visible underneath, since it is what routes use.
+  const foundTitle =
+    papersWithThisTitle.length === 1 ? papersWithThisTitle[0].display_title?.trim() : "";
+  const displayName = foundTitle || fileLabel(paperName);
   // Re-index names the paper the same way Delete does: by the library's id,
   // only when the title names exactly one paper, and only one at rest.
   const reindexTarget =
@@ -171,7 +179,7 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
     if (!deleteTargetId) return;
     if (
       !confirm(
-        `Delete "${paperName.replace(/_/g, " ")}"?\n\nThis will permanently remove the PDF and all indexed vectors. This cannot be undone.`
+        `Delete "${displayName}"?\n\nThis will permanently remove the PDF and all indexed vectors. This cannot be undone.`
       )
     )
       return;
@@ -205,7 +213,7 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
     if (!reindexTarget || reindexing) return;
     if (
       !confirm(
-        `Re-index "${paperName.replace(/_/g, " ")}"?\n\nThe PDF is read again and its passages, authors and keywords are replaced. This uses one of today's indexing runs and can take a minute.`,
+        `Re-index "${displayName}"?\n\nThe PDF is read again and its passages, authors and keywords are replaced. This uses one of today's indexing runs and can take a minute.`,
       )
     )
       return;
@@ -234,12 +242,10 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
     }
   };
 
-  const displayName = paperName.replace(/_/g, " ");
-
   return (
     <AppShell
       title={displayName}
-      subtitle="Paper details"
+      subtitle={foundTitle ? fileLabel(paperName) : "Paper details"}
       currentPaper={paperName}
       actions={
         <div className="flex items-center gap-2">
@@ -355,7 +361,11 @@ function PaperWorkspace({ paperName }: { paperName: string }) {
                 </TabsContent>
 
                 <TabsContent value="ask" className="mt-3 min-h-0 flex-1 lg:overflow-y-auto">
-                  <PaperAskPanel paperId={details.paper_id} onCitationClick={setPage} />
+                  <PaperAskPanel
+                    paperId={details.paper_id}
+                    onCitationClick={setPage}
+                    paperName={displayName}
+                  />
                 </TabsContent>
               </Tabs>
             </div>

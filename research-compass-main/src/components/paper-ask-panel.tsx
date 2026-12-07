@@ -22,9 +22,15 @@ import type { Citation } from "@/lib/api";
 export function PaperAskPanel({
   paperId,
   onCitationClick,
+  paperName,
 }: {
   paperId: string;
   onCitationClick: (page: number) => void;
+  /**
+   * What this paper is called on screen. Every passage here comes from
+   * this one paper, so it replaces the file name each passage carries.
+   */
+  paperName?: string;
 }) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
@@ -101,8 +107,10 @@ export function PaperAskPanel({
               {isCited ? "Cited" : "Retrieved"}
             </span>
           </div>
-          {c.source && (
-            <div className="mt-1 truncate text-[11px] text-muted-foreground">{c.source}</div>
+          {(paperName || c.source) && (
+            <div className="mt-1 truncate text-[11px] text-muted-foreground">
+              {paperName || c.source}
+            </div>
           )}
         </button>
       </li>

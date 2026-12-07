@@ -194,6 +194,27 @@ describe("Paper selection", () => {
     expect(screen.getAllByText("Paper Beta.pdf")).toHaveLength(3);
   });
 
+  it("names papers by their real title, keeping the file name as identity", async () => {
+    (getPapersDetailed as any).mockResolvedValue([
+      { ...PAPERS[0], display_title: "Alpha: A Study of Bees" },
+      { ...PAPERS[1], display_title: "" },
+    ]);
+    renderMatrix();
+
+    const selectA = await screen.findByLabelText("Paper A");
+    const options = within(selectA)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(options).toContain("Alpha: A Study of Bees");
+    expect(options).toContain("Paper Beta.pdf");
+    expect(options).not.toContain("Paper Alpha.pdf");
+
+    await selectBoth();
+    // The column header shows the title; its tooltip keeps the file name.
+    const headers = await screen.findAllByTitle("Paper Alpha.pdf");
+    expect(headers.some((h) => h.textContent === "Alpha: A Study of Bees")).toBe(true);
+  });
+
   it("refuses the same paper twice", async () => {
     renderMatrix();
 
