@@ -7,7 +7,7 @@
  * written and why it stopped.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: any) => ({ options }),
@@ -50,6 +50,7 @@ function askQuestion() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.sessionStorage.clear();
 });
 
 describe("Ask page — a stream that fails after answer text arrived", () => {
@@ -100,5 +101,59 @@ describe("Ask page — the answer is Markdown", () => {
     expect(items).toEqual(["a text encoder", "an image encoder"]);
     // No Markdown markers leak into the page.
     expect(screen.queryByText(/###|\*\*/)).not.toBeInTheDocument();
+  });
+});
+
+describe("Ask page — the last answer survives a refresh", () => {
+  const CITED = { paper: "paper_a.pdf", source: "chunk", page: 4, cited: true };
+  const UNCITED = { paper: "paper_b.pdf", source: "chunk", page: 9, cited: false };
+
+  it("shows the last complete answer, its question and its sources after a remount", async () => {
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "token", text: "The method uses " });
+      onEvent({ type: "token", text: "two encoders." });
+      onEvent({ type: "done", citations: [CITED, UNCITED] });
+    });
+    askQuestion();
+    expect(await screen.findByText("The method uses two encoders.")).toBeInTheDocument();
+
+    // A refresh: the page is torn down and rendered again from nothing.
+    cleanup();
+    render(<AskPage />);
+
+    expect(await screen.findByText("The method uses two encoders.")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/ask a question/i)).toHaveValue("What is the method?");
+    expect(screen.getByText("Sources")).toBeInTheDocument();
+    expect(screen.getByText("Page 4")).toBeInTheDocument();
+    expect(screen.getByText(/Also retrieved/)).toBeInTheDocument();
+    expect(screen.getByText("Page 9")).toBeInTheDocument();
+    expect(streamAskQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not keep an answer that ended in an error", async () => {
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "token", text: "Half an answer" });
+      onEvent({ type: "error", code: "generation_incomplete", text: INCOMPLETE });
+    });
+    askQuestion();
+    await screen.findByText(INCOMPLETE);
+
+    cleanup();
+    render(<AskPage />);
+
+    expect(screen.queryByText("Half an answer")).not.toBeInTheDocument();
+    expect(screen.queryByText("ResearchMind Answer")).not.toBeInTheDocument();
+  });
+
+  it("keeps the answer under the signed-in user's id only", async () => {
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "token", text: "Saved answer" });
+      onEvent({ type: "done", citations: [CITED] });
+    });
+    askQuestion();
+    await screen.findByText("Saved answer");
+
+    const keys = Object.keys(window.sessionStorage);
+    expect(keys).toEqual(["researchmind:last-answer:user-1"]);
   });
 });

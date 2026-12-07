@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { useQueryClient } from "@tanstack/react-query";
+import { clearLastAnswers } from "@/lib/last-answer";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 
 interface AuthContextValue {
@@ -43,6 +44,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
      * cache roughly hourly for no reason. cancelQueries() first so an
      * in-flight request belonging to the outgoing user cannot resolve and
      * repopulate the cache after the clear.
+     *
+     * The last Ask answer kept in this tab (last-answer.ts) goes with it,
+     * and also whenever no one is signed in, so a saved answer never
+     * outlives its owner's session on a shared computer.
      */
     const syncCacheWithIdentity = (newSession: Session | null) => {
       const newUserId = newSession?.user?.id ?? null;
@@ -52,6 +57,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isFirstObservation && previousUserId !== newUserId) {
         queryClient.cancelQueries();
         queryClient.clear();
+        clearLastAnswers();
+      }
+      if (newUserId === null) {
+        clearLastAnswers();
       }
 
       previousUserIdRef.current = newUserId;
@@ -103,6 +112,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     const supabase = getSupabaseClient();
     if (!supabase) return;
+    // Removed before the sign-out request, so the answers are gone even if
+    // that request fails.
+    clearLastAnswers();
     await supabase.auth.signOut();
     setSession(null);
   };

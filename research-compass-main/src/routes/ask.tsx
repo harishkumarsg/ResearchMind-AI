@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { AlertCircle, ArrowUp, FileText, Loader2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
   streamAskQuestion,
@@ -11,6 +11,7 @@ import {
   type AskStreamEvent,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { loadLastAnswer, saveLastAnswer } from "@/lib/last-answer";
 import { useRequireAuth } from "@/lib/require-auth";
 
 export const Route = createFileRoute("/ask")({
@@ -31,7 +32,8 @@ function AskPage() {
   // Signed-out visitors are sent to the public landing page.
   useRequireAuth();
 
-  const { session, isLoading: authLoading, signInWithGoogle } = useAuth();
+  const { session, user, isLoading: authLoading, signInWithGoogle } = useAuth();
+  const userId = user?.id ?? "";
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [citations, setCitations] = useState<Citation[]>([]);
@@ -40,6 +42,21 @@ function AskPage() {
   const [error, setError] = useState("");
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+
+  // A refresh would otherwise lose the answer: show this user's last
+  // complete answer in this tab, with its sources, until they ask again.
+  // Runs once the user is known; never over an answer already on screen.
+  const restoredForRef = useRef("");
+  useEffect(() => {
+    if (!userId || restoredForRef.current === userId) return;
+    restoredForRef.current = userId;
+    const last = loadLastAnswer(userId);
+    if (!last) return;
+    setQuestion((q) => q || last.question);
+    setAnswer((a) => a || last.answer);
+    setCitations((c) => (c.length ? c : last.citations));
+    setStage((s) => (s === "idle" ? "done" : s));
+  }, [userId]);
 
   const stageLabel: Record<Stage, string> = {
     idle: "",
@@ -52,6 +69,8 @@ function AskPage() {
 
   const askAI = async () => {
     if (!question.trim()) return;
+    const asked = question;
+    let received = "";
 
     // Reset state
     setAnswer("");
@@ -74,10 +93,17 @@ function AskPage() {
         else if (msg.text?.includes("Reranking")) setStage("reranking");
         else if (msg.text?.includes("Generating")) setStage("generating");
       } else if (msg.type === "token") {
+        received += msg.text ?? "";
         setAnswer((prev) => prev + (msg.text ?? ""));
       } else if (msg.type === "done") {
-        setCitations((msg.citations as Citation[]) ?? []);
+        const done = (msg.citations as Citation[]) ?? [];
+        setCitations(done);
         setStage("done");
+        // Only a complete answer is kept, together with its sources. A
+        // stream that ends in an error frame never reaches this branch.
+        if (!controller.signal.aborted) {
+          saveLastAnswer(userId, { question: asked, answer: received, citations: done });
+        }
       } else if (msg.type === "error") {
         setError(msg.text ?? "Something went wrong.");
         setStage("error");

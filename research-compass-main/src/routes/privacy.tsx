@@ -47,6 +47,11 @@ function PrivacyPage() {
           A session token is stored in your browser so you stay signed in between visits. Clearing
           your browser storage signs you out.
         </p>
+        <p>
+          Your latest Ask answer and its sources are also kept in the browser tab, so refreshing the
+          page does not lose them. They are deleted when you sign out, when someone else signs in,
+          or when you close the tab.
+        </p>
       </LegalSection>
 
       <LegalSection title="What you give me by using the service">
