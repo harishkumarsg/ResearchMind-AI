@@ -10,7 +10,7 @@ import time
 
 from groq import Groq
 from dotenv import load_dotenv
-from qdrant_client.models import FieldCondition, Filter, MatchValue
+from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 
 from app.core.limits import AI_GENERATION, UsageLimitError
 from app.core.providers import (
@@ -28,6 +28,7 @@ from app.db.session import session_scope
 from app.rag.embedder import encode_query
 from app.rag.vector_store import COLLECTION_NAME, client
 from app.rag.reranker import rerank_results
+from app.services.named_papers import indexed_papers, named_paper_ids
 from app.services.retrieval_guard import keep_live_hits
 from app.services.library_questions import (
     indexed_paper_titles,
@@ -81,13 +82,20 @@ EVIDENCE_SEPARATOR = "\n\n"
 # bare "Page 6" would false-positive on passage text the answer quotes.
 CITED_PAGE_PATTERN = re.compile(r"[\[\(【]\s*Page\s*(\d+)\s*[\]\)】]", re.IGNORECASE)
 
-#: Single words that mark a question as continuing the previous turn.
+#: Single words that mark a SHORT question as continuing the previous turn.
 #: Matched as WHOLE TOKENS. The previous implementation tested
 #: `word in question_lower`, a raw substring search over the entire
 #: string, so "network" matched "work", "framework" matched "work" and
 #: "architecture" matched "architecture" only by luck rather than by
 #: intent. Any question containing such a substring was silently
 #: rewritten with a stale topic prepended.
+#:
+#: These words only count in a short question (SHORT_QUESTION_TOKENS or
+#: fewer): "what dataset does it use?" leans on the previous turn, but a
+#: full question that happens to contain "use", "these" or "they" ("Which
+#: datasets do these papers use to evaluate their methods?") brings its own
+#: subject. Treating such questions as follow-ups locked them to the last
+#: paper discussed, so a question about every paper was answered from one.
 FOLLOW_UP_WORDS = frozenset(
     {
         "it", "they", "them", "this", "that", "these", "those",
@@ -99,11 +107,47 @@ FOLLOW_UP_WORDS = frozenset(
     }
 )
 
-#: Multi-word markers, matched as contiguous token sequences so they
-#: survive the switch to token matching.
+#: A question this short leans on the previous turn when it holds one of
+#: FOLLOW_UP_WORDS. "and what are the limitations?" is 5 tokens.
+SHORT_QUESTION_TOKENS = 7
+
+#: Words that point back at the previous turn in a question of any length:
+#: "Does it beat PatchCore on VisA in the reported experiments?"
+BACK_REFERENCE_WORDS = frozenset({"it", "its"})
+
+#: "this paper", "that method", "the same dataset": a determiner pointing
+#: back, followed by the thing it points at.
+BACK_REFERENCE_DETERMINERS = frozenset({"this", "that", "same"})
+BACK_REFERENCE_NOUNS = frozenset(
+    {
+        "paper", "method", "approach", "model", "work", "study", "system",
+        "framework", "dataset", "technique", "algorithm", "architecture",
+        "one", "result", "results",
+    }
+)
+
+#: Multi-word markers, matched as contiguous token sequences, in a question
+#: of any length.
 FOLLOW_UP_PHRASES = (
     ("future", "scope"),
     ("future", "work"),
+    ("what", "about"),
+    ("how", "about"),
+    ("tell", "me", "more"),
+    ("more", "about"),
+    ("you", "mentioned"),
+    ("previous", "answer"),
+)
+
+#: A question about several papers or the whole library is never a
+#: follow-up, whatever else it contains: it must not be locked to the paper
+#: of the previous turn. "papers" is plural on purpose; "this paper" still
+#: points back.
+LIBRARY_WIDE_WORDS = frozenset({"papers", "documents", "library"})
+LIBRARY_WIDE_PHRASES = (
+    ("each", "paper"),
+    ("every", "paper"),
+    ("all", "paper"),
 )
 
 #: Words, apostrophes and digits; everything else is a separator. This is
@@ -116,27 +160,50 @@ def tokenize_question(question: str) -> list:
     return _TOKEN_PATTERN.findall(question.lower())
 
 
+def _has_phrase(tokens: list, phrase: tuple) -> bool:
+    span = len(phrase)
+    return any(
+        tuple(tokens[start:start + span]) == phrase
+        for start in range(len(tokens) - span + 1)
+    )
+
+
+def is_library_wide_question(question: str) -> bool:
+    """Does the question ask about several papers or the whole library?"""
+    tokens = tokenize_question(question)
+    if LIBRARY_WIDE_WORDS.intersection(tokens):
+        return True
+    return any(_has_phrase(tokens, phrase) for phrase in LIBRARY_WIDE_PHRASES)
+
+
 def is_follow_up_question(question: str) -> bool:
     """Does this question continue the previous turn?
 
-    Whole-token matching only. A question is a follow-up when it contains
-    one of FOLLOW_UP_WORDS as its own token, or one of FOLLOW_UP_PHRASES
-    as consecutive tokens.
+    Whole-token matching only. A question about several papers or the
+    whole library never is. Otherwise it is a follow-up when it:
+      - holds "it"/"its", "this paper"-style back-references, or one of
+        FOLLOW_UP_PHRASES, at any length; or
+      - is short (SHORT_QUESTION_TOKENS or fewer) and holds one of
+        FOLLOW_UP_WORDS.
     """
     tokens = tokenize_question(question)
     if not tokens:
         return False
 
-    if FOLLOW_UP_WORDS.intersection(tokens):
+    if is_library_wide_question(question):
+        return False
+
+    if BACK_REFERENCE_WORDS.intersection(tokens):
         return True
 
-    for phrase in FOLLOW_UP_PHRASES:
-        span = len(phrase)
-        for start in range(len(tokens) - span + 1):
-            if tuple(tokens[start:start + span]) == phrase:
-                return True
+    for first, second in zip(tokens, tokens[1:]):
+        if first in BACK_REFERENCE_DETERMINERS and second in BACK_REFERENCE_NOUNS:
+            return True
 
-    return False
+    if any(_has_phrase(tokens, phrase) for phrase in FOLLOW_UP_PHRASES):
+        return True
+
+    return len(tokens) <= SHORT_QUESTION_TOKENS and bool(FOLLOW_UP_WORDS.intersection(tokens))
 
 # The one configured refusal string. Defined once and interpolated into
 # the prompt below so the text the model is told to emit and the text the
@@ -193,6 +260,9 @@ CITATIONS:
 14. Passage text may itself mention things like "Section 4" or "see Section 7.3".
     Those are the paper's own internal cross-references, pointing at material
     you have NOT been given. Never repeat them as citations.
+15. The Conversation History shows earlier turns only so you can tell what
+    words like "it" refer to. Never take facts or [Page N] labels from it:
+    cite only labels that appear in the Current Retrieved Context.
 """
 
 
@@ -424,9 +494,23 @@ def ask_stream(
             # current paper, so this survives a restart.
             chat_state = load_chat_state(owner_id)
 
+            # Papers the question names by file name ("the ETASR paper"),
+            # among this owner's indexed papers; see named_papers.py. Not
+            # looked up when the paper page has already scoped the question.
+            named_ids = []
+            if not scoped_paper_id:
+                named_ids = named_paper_ids(
+                    tokenize_question(question), indexed_papers(owner_id)
+                )
+
             # Follow-up detection — whole-token, see
-            # is_follow_up_question(). A first turn is never a follow-up.
-            is_followup = bool(chat_state.history) and is_follow_up_question(question)
+            # is_follow_up_question(). A first turn is never a follow-up,
+            # and neither is a question that names its own paper.
+            is_followup = (
+                bool(chat_state.history)
+                and not named_ids
+                and is_follow_up_question(question)
+            )
 
             search_query = question
             if is_followup and chat_state.current_topic:
@@ -477,6 +561,12 @@ def ask_stream(
                     FieldCondition(
                         key="paper_id", match=MatchValue(value=scoped_paper_id)
                     )
+                )
+            elif named_ids:
+                # Narrowing only, as above: the ids come from this owner's
+                # own indexed papers, and owner_id stays in the filter.
+                must.append(
+                    FieldCondition(key="paper_id", match=MatchAny(any=named_ids))
                 )
 
             owner_filter = Filter(must=must)
