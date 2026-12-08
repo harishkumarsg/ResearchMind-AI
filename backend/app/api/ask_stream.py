@@ -266,6 +266,27 @@ CITATIONS:
 """
 
 
+def unsupported_cited_pages(cited_pages, selected) -> list:
+    """Cited pages that no supplied passage is on, in ascending order.
+
+    `selected` holds the (hit, score) pairs whose text was given to the
+    model. A cited page that matches none of them was not read for this
+    answer, whatever the model claims.
+
+    Page-level, like the `cited` flag: when passages from several papers
+    are supplied, a page cited for one paper but only supplied from
+    another still counts as supported. Passages are labelled by page
+    alone, so nothing finer can be checked from the answer text.
+    """
+    supplied = set()
+    for hit, _ in selected:
+        try:
+            supplied.add(int(hit.payload.get("page", "")))
+        except (TypeError, ValueError):
+            continue
+    return sorted(page for page in cited_pages if page not in supplied)
+
+
 def generate_sse_event(data: dict) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
@@ -752,6 +773,22 @@ def ask_stream(
             # the answer, which the model is not asked to produce.
             cited_pages = {int(n) for n in CITED_PAGE_PATTERN.findall(full_answer)}
 
+            # Pages the answer cites that no supplied passage came from. The
+            # prompt forbids this (rules 11-12), yet it happens: on 8 Dec
+            # 2026 a paper-page answer cited 【Page 4】 while the passages it
+            # was given came from pages 8, 3, 12 and 3. Such a citation
+            # points the reader at a page the answer never read, which is
+            # the one thing "check the page" must not do. The answer text is
+            # left exactly as written; the pages are reported so the
+            # client can say so plainly beside the answer.
+            unsupported_pages = unsupported_cited_pages(cited_pages, selected)
+            if unsupported_pages:
+                # A count only: never the answer, the question or the pages.
+                logger.info(
+                    "ask-stream: answer cited %d page(s) absent from its passages",
+                    len(unsupported_pages),
+                )
+
             # Citations are a strict 1:1 projection of `selected` — the
             # exact passages supplied to the model above, in the same order.
             # Deliberately NOT deduped by (paper, page): two distinct
@@ -779,6 +816,7 @@ def ask_stream(
             # The same holds for the library-scope reply.
             if full_answer in (NO_ANSWER_RESPONSE, LIBRARY_SCOPE_RESPONSE):
                 citations = []
+                unsupported_pages = []
 
             # Record the assistant's turn and advance the session
             # pointers. A second short-lived transaction, opened only now
@@ -814,6 +852,9 @@ def ask_stream(
                 "citations": citations,
                 "sources": citations,
                 "is_followup": is_followup,
+                # Pages cited in the answer that none of `citations` is on.
+                # Empty in the normal case. Additive: older clients ignore it.
+                "unsupported_pages": unsupported_pages,
             })
 
         except Exception as e:

@@ -58,6 +58,8 @@ export interface Citation {
   paper: string;
   source: string;
   page: number;
+  /** The passage's paper. Tells apart two PDFs that share a file name. */
+  paper_id?: string;
   /**
    * Set by the backend: true when the answer explicitly cited this
    * passage's page. Evidence that was supplied to the model but not
@@ -217,6 +219,11 @@ export interface AskStreamEvent {
   citations?: Citation[];
   sources?: Citation[];
   is_followup?: boolean;
+  /**
+   * On the done frame: pages the answer cites that none of `citations` is
+   * on. Read it with readUnsupportedPages (lib/citation-check.ts).
+   */
+  unsupported_pages?: number[];
 }
 
 // ============================================================

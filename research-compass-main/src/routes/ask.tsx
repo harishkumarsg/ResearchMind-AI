@@ -13,6 +13,8 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { loadLastAnswer, saveLastAnswer } from "@/lib/last-answer";
 import { usePaperLabels } from "@/lib/paper-labels";
+import { groupByPage, readUnsupportedPages } from "@/lib/citation-check";
+import { UnsupportedPagesNotice } from "@/components/unsupported-pages-notice";
 import { useRequireAuth } from "@/lib/require-auth";
 
 export const Route = createFileRoute("/ask")({
@@ -24,6 +26,7 @@ interface Citation {
   paper: string;
   source: string;
   page: number | string;
+  paper_id?: string;
   cited?: boolean;
 }
 
@@ -40,6 +43,8 @@ function AskPage() {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [citations, setCitations] = useState<Citation[]>([]);
+  // Pages the answer cites that none of its passages came from.
+  const [unsupportedPages, setUnsupportedPages] = useState<number[]>([]);
   const [stage, setStage] = useState<Stage>("idle");
   const [statusText, setStatusText] = useState("");
   const [error, setError] = useState("");
@@ -58,6 +63,7 @@ function AskPage() {
     setQuestion((q) => q || last.question);
     setAnswer((a) => a || last.answer);
     setCitations((c) => (c.length ? c : last.citations));
+    setUnsupportedPages((p) => (p.length ? p : (last.unsupportedPages ?? [])));
     setStage((s) => (s === "idle" ? "done" : s));
   }, [userId]);
 
@@ -78,6 +84,7 @@ function AskPage() {
     // Reset state
     setAnswer("");
     setCitations([]);
+    setUnsupportedPages([]);
     setError("");
     setNeedsSignIn(false);
     setStage("searching");
@@ -100,12 +107,19 @@ function AskPage() {
         setAnswer((prev) => prev + (msg.text ?? ""));
       } else if (msg.type === "done") {
         const done = (msg.citations as Citation[]) ?? [];
+        const unsupported = readUnsupportedPages(msg.unsupported_pages);
         setCitations(done);
+        setUnsupportedPages(unsupported);
         setStage("done");
         // Only a complete answer is kept, together with its sources. A
         // stream that ends in an error frame never reaches this branch.
         if (!controller.signal.aborted) {
-          saveLastAnswer(userId, { question: asked, answer: received, citations: done });
+          saveLastAnswer(userId, {
+            question: asked,
+            answer: received,
+            citations: done,
+            unsupportedPages: unsupported,
+          });
         }
       } else if (msg.type === "error") {
         setError(msg.text ?? "Something went wrong.");
@@ -134,6 +148,10 @@ function AskPage() {
 
   const isStreaming = stage === "searching" || stage === "reranking" || stage === "generating";
   const { cited: citedSources, alsoRetrieved } = partitionCitations(citations);
+  // Passages from one page are shown as one entry that counts them.
+  const citedGroups = groupByPage(citedSources);
+  const alsoRetrievedGroups = groupByPage(alsoRetrieved);
+  const passageCount = (passages: number) => (passages > 1 ? ` · ${passages} passages` : "");
 
   return (
     <AppShell title="Ask AI" subtitle="Grounded answers from your indexed research papers">
@@ -210,6 +228,9 @@ function AskPage() {
                 <ReactMarkdown>{answer}</ReactMarkdown>
               </div>
             </div>
+            {/* Pages the answer cites but never read. A bare page number
+                can name any paper here, so there is no "open" button. */}
+            {stage === "done" && <UnsupportedPagesNotice pages={unsupportedPages} />}
           </div>
         )}
 
@@ -236,7 +257,7 @@ function AskPage() {
             <div className="text-[10px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
               Sources
             </div>
-            {citedSources.map((c, i) => (
+            {citedGroups.map(({ citation: c, passages }, i) => (
               <div
                 key={i}
                 className="flex items-start gap-3 rounded-xl border border-border bg-surface p-4"
@@ -244,7 +265,10 @@ function AskPage() {
                 <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                 <div>
                   <div className="text-sm font-medium leading-snug">{labelFor(c.paper)}</div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">Page {c.page}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    Page {c.page}
+                    {passageCount(passages)}
+                  </div>
                 </div>
               </div>
             ))}
@@ -256,7 +280,7 @@ function AskPage() {
             <div className="text-[10px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
               Also retrieved · not cited in this answer
             </div>
-            {alsoRetrieved.map((c, i) => (
+            {alsoRetrievedGroups.map(({ citation: c, passages }, i) => (
               <div
                 key={i}
                 className="flex items-start gap-3 rounded-xl border border-dashed border-border bg-surface p-4"
@@ -264,7 +288,10 @@ function AskPage() {
                 <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                 <div>
                   <div className="text-sm font-medium leading-snug">{labelFor(c.paper)}</div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">Page {c.page}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    Page {c.page}
+                    {passageCount(passages)}
+                  </div>
                 </div>
               </div>
             ))}

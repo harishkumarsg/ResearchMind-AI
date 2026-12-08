@@ -3,6 +3,8 @@ import { AlertCircle, ArrowUp, FileText, Loader2, Sparkles } from "lucide-react"
 import ReactMarkdown from "react-markdown";
 import { Button } from "@/components/ui/button";
 import { partitionCitations, streamAskQuestion } from "@/lib/api";
+import { groupByPage, readUnsupportedPages } from "@/lib/citation-check";
+import { UnsupportedPagesNotice } from "@/components/unsupported-pages-notice";
 import type { Citation } from "@/lib/api";
 
 /**
@@ -35,6 +37,8 @@ export function PaperAskPanel({
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [citations, setCitations] = useState<Citation[]>([]);
+  // Pages the answer cites that none of its passages came from.
+  const [unsupportedPages, setUnsupportedPages] = useState<number[]>([]);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -46,6 +50,7 @@ export function PaperAskPanel({
     setBusy(true);
     setAnswer("");
     setCitations([]);
+    setUnsupportedPages([]);
     setError("");
     setStatus("Searching this paper…");
 
@@ -60,6 +65,7 @@ export function PaperAskPanel({
           if (event.type === "token") setAnswer((prev) => prev + (event.text ?? ""));
           if (event.type === "done") {
             setCitations((event.citations as Citation[]) ?? []);
+            setUnsupportedPages(readUnsupportedPages(event.unsupported_pages));
             setStatus("");
           }
           if (event.type === "error") {
@@ -84,7 +90,12 @@ export function PaperAskPanel({
   const { cited, alsoRetrieved } = partitionCitations(citations);
   const pageOf = (c: Citation) => Number.parseInt(String(c.page), 10);
 
-  const renderSource = (c: Citation, index: number, isCited: boolean) => {
+  // Passages from one page are shown as one entry that counts them.
+  const renderSource = (
+    { citation: c, passages }: { citation: Citation; passages: number },
+    index: number,
+    isCited: boolean,
+  ) => {
     const page = pageOf(c);
     const canNavigate = Number.isFinite(page) && page >= 1;
 
@@ -101,6 +112,7 @@ export function PaperAskPanel({
             <span className="flex items-center gap-1.5 text-[11px] font-mono text-muted-foreground">
               <FileText className="h-3 w-3" aria-hidden="true" />
               Page {c.page}
+              {passages > 1 && <span className="font-sans">· {passages} passages</span>}
             </span>
             {/* not colour alone — the label carries the meaning */}
             <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -183,6 +195,10 @@ export function PaperAskPanel({
         </div>
       )}
 
+      {/* Pages the answer cites but never read. Each is a page of this
+          paper, so it can be opened beside the answer and checked there. */}
+      <UnsupportedPagesNotice pages={unsupportedPages} onOpenPage={onCitationClick} />
+
       {/* Beneath the answer: when the stream fails partway, the text
           that already arrived stays visible above the error. */}
       {error && (
@@ -203,7 +219,7 @@ export function PaperAskPanel({
 
           {cited.length > 0 && (
             <ul className="mt-2 space-y-2">
-              {cited.map((c, i) => renderSource(c, i, true))}
+              {groupByPage(cited).map((group, i) => renderSource(group, i, true))}
             </ul>
           )}
 
@@ -213,7 +229,7 @@ export function PaperAskPanel({
                 Also retrieved, not cited
               </div>
               <ul className="mt-2 space-y-2">
-                {alsoRetrieved.map((c, i) => renderSource(c, i, false))}
+                {groupByPage(alsoRetrieved).map((group, i) => renderSource(group, i, false))}
               </ul>
             </>
           )}

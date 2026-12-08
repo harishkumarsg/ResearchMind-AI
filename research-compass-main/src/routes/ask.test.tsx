@@ -188,3 +188,78 @@ describe("Ask page — the last answer survives a refresh", () => {
     expect(keys).toEqual(["researchmind:last-answer:user-1"]);
   });
 });
+
+describe("Ask page — pages the answer cites but never read", () => {
+  // The production case of 8 Dec 2026: the answer cites pages 4 and 8, and
+  // the passages it was given came from pages 8, 3, 12 and 3.
+  const GIVEN = [
+    { paper: "paper_a.pdf", source: "paper_a.pdf", page: 8, cited: true },
+    { paper: "paper_a.pdf", source: "paper_a.pdf", page: 3, cited: false },
+    { paper: "paper_a.pdf", source: "paper_a.pdf", page: 12, cited: false },
+    { paper: "paper_a.pdf", source: "paper_a.pdf", page: 3, cited: false },
+  ];
+
+  function answerWith(unsupported?: number[]) {
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "token", text: "It aggregates attention 【Page 4】【Page 8】." });
+      onEvent({ type: "done", citations: GIVEN, unsupported_pages: unsupported });
+    });
+  }
+
+  it("says plainly that page 4 was cited but not read", async () => {
+    answerWith([4]);
+    askQuestion();
+
+    const note = await screen.findByRole("note", { name: "Citation check" });
+    expect(note).toHaveTextContent(
+      "This answer cites page 4, but none of the passages it read came from that page.",
+    );
+    // A page number alone cannot say which paper, so nothing to open here.
+    expect(screen.queryByRole("button", { name: /open page/i })).not.toBeInTheDocument();
+  });
+
+  it("leaves the answer exactly as written", async () => {
+    answerWith([4]);
+    askQuestion();
+
+    expect(
+      await screen.findByText("It aggregates attention 【Page 4】【Page 8】."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows no warning when every cited page was read, or the backend sends none", async () => {
+    answerWith([]);
+    askQuestion();
+    await screen.findByText("Sources");
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+
+    cleanup();
+    window.sessionStorage.clear();
+    answerWith(undefined);
+    askQuestion();
+    await screen.findByText("Sources");
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("lists two passages from one page as one entry", async () => {
+    answerWith([]);
+    askQuestion();
+
+    expect(await screen.findByText("Page 3 · 2 passages")).toBeInTheDocument();
+    expect(screen.getAllByText(/^Page 3/)).toHaveLength(1);
+    expect(screen.getByText("Page 8")).toBeInTheDocument();
+    expect(screen.getByText("Page 12")).toBeInTheDocument();
+  });
+
+  it("keeps the warning when the answer is restored after a refresh", async () => {
+    answerWith([4]);
+    askQuestion();
+    await screen.findByRole("note", { name: "Citation check" });
+
+    cleanup();
+    render(<AskPage />);
+
+    expect(await screen.findByRole("note", { name: "Citation check" })).toHaveTextContent("page 4");
+    expect(streamAskQuestion).toHaveBeenCalledTimes(1);
+  });
+});
