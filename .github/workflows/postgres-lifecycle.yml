@@ -62,8 +62,11 @@ jobs:
       - run: pip check
 
       # The setup the test module's docstring prescribes, as superuser:
-      # the Supabase shim, the app role, then 0001 and 0003-0007 in order
+      # the Supabase shim, the app role, then 0001 and 0003-0008 in order
       # (0002 needs Supabase's storage schema and is not part of these tests).
+      # Every new migration is added here too: the app's models read every
+      # column, so one left out fails these tests on a missing column.
+      # tests/test_ci_migrations.py checks that this list is complete.
       - name: Create and migrate the test database
         run: |
           psql -v ON_ERROR_STOP=1 -d postgres -c "create database researchmind_lifecycle_test"
@@ -75,7 +78,8 @@ jobs:
             -f migrations/0004_usage_counters.sql \
             -f migrations/0005_paper_intelligence.sql \
             -f migrations/0006_paper_relationship.sql \
-            -f migrations/0007_core_tables_force_rls.sql
+            -f migrations/0007_core_tables_force_rls.sql \
+            -f migrations/0008_paper_display_title.sql
 
       # A fresh random password per run, masked before anything can print
       # it, set through a psql variable on stdin (never on a command line).

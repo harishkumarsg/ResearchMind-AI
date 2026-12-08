@@ -17,9 +17,10 @@ import {
   X,
 } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
-import { deletePaper, getPapersDetailed } from "@/lib/api";
+import { deletePaper, fileLabel, getPapersDetailed, paperLabel } from "@/lib/api";
 import type { PaperDetail } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { useFindMissingTitles } from "@/lib/paper-labels";
 import { queryKeys } from "@/lib/query-keys";
 
 const sidebarNav = [
@@ -68,7 +69,7 @@ function PaperStatusRow({
   return (
     <div
       className="flex items-start gap-2 rounded-md px-3 py-1.5 text-[12px] text-muted-foreground"
-      title={paper.title.replace(/_/g, " ")}
+      title={fileLabel(paper.title)}
     >
       {failed ? (
         <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-destructive" />
@@ -76,7 +77,7 @@ function PaperStatusRow({
         <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin" />
       )}
       <div className="min-w-0">
-        <div className="truncate">{paper.title.replace(/_/g, " ")}</div>
+        <div className="truncate">{paperLabel(paper)}</div>
         <div className={failed ? "text-[11px] text-destructive" : "text-[11px]"}>
           {label}
         </div>
@@ -156,6 +157,10 @@ export function AppShell({
   // apart — it is what keys each entry and what its delete button sends.
   const papers = allPapers.filter((p) => p.status === "indexed");
 
+  // Papers uploaded before real titles were stored are looked up once,
+  // in the background, so they stop showing as bare file names.
+  useFindMissingTitles(userId, allPapers);
+
   // Titles held by more than one paper, in any state. Those entries also
   // show a short id, so two same-named copies are distinguishable.
   const sharedTitles = new Set(
@@ -195,7 +200,7 @@ export function AppShell({
   const handleDeletePaper = async (e: React.MouseEvent, paper: PaperDetail) => {
     e.preventDefault();
     e.stopPropagation();
-    const name = paper.title.replace(/_/g, " ");
+    const name = paperLabel(paper);
     const prompt = sharedTitles.has(paper.title)
       ? `Delete "${name}" (${shortId(paper.paper_id)})?\n\nAnother paper in your library has the same name. Only this one will be deleted.\n\nThis will permanently remove the PDF and all indexed vectors.`
       : `Delete "${name}"?\n\nThis will permanently remove the PDF and all indexed vectors.`;
@@ -300,10 +305,10 @@ export function AppShell({
                       to="/paper/$paperName"
                       params={{ paperName: p.title }}
                       className="flex flex-1 items-center gap-2 rounded-md px-3 py-1.5 text-[12px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                      title={p.title.replace(/_/g, " ")}
+                      title={fileLabel(p.title)}
                     >
                       <FileText className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{p.title.replace(/_/g, " ")}</span>
+                      <span className="truncate">{paperLabel(p)}</span>
                       {sharedTitles.has(p.title) && (
                         <span className="shrink-0 font-mono text-[10px]">
                           {shortId(p.paper_id)}

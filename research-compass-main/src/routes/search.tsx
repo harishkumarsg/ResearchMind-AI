@@ -13,6 +13,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { RateLimitError, searchPapers } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { usePaperLabels } from "@/lib/paper-labels";
 import { queryKeys } from "@/lib/query-keys";
 import { useRequireAuth } from "@/lib/require-auth";
 
@@ -36,6 +37,8 @@ function SearchPage() {
   const isDebouncing = query !== debouncedQuery;
   const { user } = useAuth();
   const userId = user?.id;
+  // Results name papers by file name; show the real title when known.
+  const labelFor = usePaperLabels();
 
   const {
     data = [],
@@ -130,7 +133,7 @@ function SearchPage() {
               </div>
 
               <h3 className="mt-2 text-[17px] font-medium leading-snug tracking-tight">
-                {paper.paper}
+                {labelFor(paper.paper)}
               </h3>
 
               {paper.authors && (

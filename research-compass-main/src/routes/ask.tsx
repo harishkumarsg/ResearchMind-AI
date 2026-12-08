@@ -12,6 +12,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { loadLastAnswer, saveLastAnswer } from "@/lib/last-answer";
+import { usePaperLabels } from "@/lib/paper-labels";
 import { useRequireAuth } from "@/lib/require-auth";
 
 export const Route = createFileRoute("/ask")({
@@ -34,6 +35,8 @@ function AskPage() {
 
   const { session, user, isLoading: authLoading, signInWithGoogle } = useAuth();
   const userId = user?.id ?? "";
+  // Sources name papers by file name; show the real title when known.
+  const labelFor = usePaperLabels();
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [citations, setCitations] = useState<Citation[]>([]);
@@ -240,9 +243,7 @@ function AskPage() {
               >
                 <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                 <div>
-                  <div className="text-sm font-medium leading-snug">
-                    {c.paper.replace(/_/g, " ")}
-                  </div>
+                  <div className="text-sm font-medium leading-snug">{labelFor(c.paper)}</div>
                   <div className="mt-0.5 text-xs text-muted-foreground">Page {c.page}</div>
                 </div>
               </div>
@@ -262,9 +263,7 @@ function AskPage() {
               >
                 <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                 <div>
-                  <div className="text-sm font-medium leading-snug">
-                    {c.paper.replace(/_/g, " ")}
-                  </div>
+                  <div className="text-sm font-medium leading-snug">{labelFor(c.paper)}</div>
                   <div className="mt-0.5 text-xs text-muted-foreground">Page {c.page}</div>
                 </div>
               </div>

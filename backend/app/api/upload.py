@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import uuid
@@ -12,6 +13,7 @@ from app.db.errors import log_database_failure
 from app.db.models import Paper
 from app.db.session import get_db_session
 from app.services import paper_lifecycle
+from app.services.title_extractor import extract_display_title
 from app.services.storage import (
     build_storage_path,
     delete_pdf,
@@ -157,6 +159,10 @@ async def upload_pdf_endpoint(
         # A new incarnation: a fresh id (see PAPER IDENTITY above).
         paper_id = uuid.uuid4()
         title = file.filename
+        # The title shown in place of the file name. Read from page 1 (page
+        # 2 after a cover sheet) in a worker thread, so a slow PDF cannot
+        # stall other requests; '' records that none was found.
+        display_title = await asyncio.to_thread(extract_display_title, bytes(buffer)) or ""
         storage_path = build_storage_path(owner_id, str(paper_id))
         # Postgres row written BEFORE the Storage upload is attempted. If
         # the Storage write then fails, we have a visible, retryable
@@ -170,6 +176,7 @@ async def upload_pdf_endpoint(
                 id=paper_id,
                 owner_id=owner_uuid,
                 title=file.filename,
+                display_title=display_title,
                 content_hash=content_hash,
                 storage_path=storage_path,
                 file_size_bytes=len(buffer),

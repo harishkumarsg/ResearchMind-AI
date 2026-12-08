@@ -118,14 +118,14 @@ function Dashboard() {
 
         {!isLoading && stats && stats.recent_papers.length > 0 && (
           <div className="mt-5 grid gap-4 md:grid-cols-3">
-            {recentPapers.map(({ key, name }) => (
+            {recentPapers.map(({ key, label }) => (
               <div
                 key={key}
                 className="rounded-xl border border-border bg-surface p-5"
               >
                 <FileText className="h-4 w-4 text-muted-foreground" />
                 <div className="mt-4 break-words text-[14px] font-medium leading-snug tracking-tight">
-                  {name}
+                  {label}
                 </div>
               </div>
             ))}
@@ -182,7 +182,8 @@ function Dashboard() {
 }
 
 /**
- * Each recent title, with a paper id to key its card by. /stats lists
+ * Each recent title, with a paper id to key its card by and the name to
+ * show for it (the paper's real title when one was found). /stats lists
  * titles only, so a title takes its indexed papers' ids, in id order, one
  * per occurrence. A title the library list does not account for yet keeps
  * a positional key, which is still unique.
@@ -195,11 +196,20 @@ function withPaperIds(titles: string[], library: PaperDetail[]) {
   }
   idsByTitle.forEach((ids) => ids.sort());
 
+  const titleById = new Map<string, string>();
+  for (const paper of library) {
+    const found = paper.display_title?.trim();
+    if (found) titleById.set(paper.paper_id, found);
+  }
+
   const seen = new Map<string, number>();
   return titles.map((name) => {
     const nth = seen.get(name) ?? 0;
     seen.set(name, nth + 1);
-    return { name, key: idsByTitle.get(name)?.[nth] ?? `${name}#${nth}` };
+    const id = idsByTitle.get(name)?.[nth];
+    // The real title when the PDF gave one; the file name otherwise.
+    const label = (id && titleById.get(id)) || name;
+    return { name, label, key: id ?? `${name}#${nth}` };
   });
 }
 

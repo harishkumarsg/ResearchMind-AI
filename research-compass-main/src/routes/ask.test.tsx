@@ -28,6 +28,12 @@ vi.mock("@/components/app-shell", () => ({
   AppShell: ({ children }: any) => <div>{children}</div>,
 }));
 
+// Sources show a paper's real title when the library list has one.
+const labels: Record<string, string> = {};
+vi.mock("@/lib/paper-labels", () => ({
+  usePaperLabels: () => (fileName: string) => labels[fileName] ?? fileName.replace(/_/g, " "),
+}));
+
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   streamAskQuestion: vi.fn(),
@@ -81,6 +87,31 @@ describe("Ask page — a stream that fails after answer text arrived", () => {
 
     expect(await screen.findByText("Took too long.")).toBeInTheDocument();
     expect(screen.queryByText("ResearchMind Answer")).not.toBeInTheDocument();
+  });
+});
+
+describe("Ask page — sources are named by their real title", () => {
+  it("shows the title found in the PDF, and the file name when there is none", async () => {
+    labels["2503.14162v2.pdf"] = "EIAD: Explainable Industrial Anomaly Detection";
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "token", text: "It uses six datasets [Page 4]." });
+      onEvent({
+        type: "done",
+        citations: [
+          { paper: "2503.14162v2.pdf", source: "2503.14162v2.pdf", page: 4, cited: true },
+          { paper: "ETASR_18859.pdf", source: "ETASR_18859.pdf", page: 3, cited: false },
+        ],
+      });
+    });
+
+    askQuestion();
+
+    expect(
+      await screen.findByText("EIAD: Explainable Industrial Anomaly Detection"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("ETASR 18859.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("2503.14162v2.pdf")).not.toBeInTheDocument();
+    delete labels["2503.14162v2.pdf"];
   });
 });
 

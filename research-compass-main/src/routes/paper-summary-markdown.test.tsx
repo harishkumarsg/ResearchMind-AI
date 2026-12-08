@@ -41,7 +41,9 @@ vi.mock("@/components/app-shell", () => ({
   AppShell: ({ children }: any) => <div>{children}</div>,
 }));
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async () => ({
+  // The pure helpers (paperLabel, fileLabel, needsTitleLookup) stay real.
+  ...(await vi.importActual<any>("@/lib/api")),
   getPaperDetails: vi.fn(),
   summarizePaper: vi.fn(),
   deletePaper: vi.fn(),

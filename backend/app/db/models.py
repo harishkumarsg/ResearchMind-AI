@@ -45,6 +45,10 @@ class Paper(Base):
     id = Column(Uuid, primary_key=True)
     owner_id = Column(Uuid, nullable=False, index=True)
     title = Column(Text, nullable=False)
+    # The title read from the PDF, shown in place of the file name in
+    # `title` (migration 0008). NULL: not looked for yet. '': looked for,
+    # none found. Never used as an identity: see title_extractor.py.
+    display_title = Column(Text, nullable=True)
     content_hash = Column(String(64), nullable=False)
     storage_path = Column(Text, nullable=False)
     file_size_bytes = Column(BigInteger, nullable=False)
