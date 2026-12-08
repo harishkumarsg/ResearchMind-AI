@@ -23,7 +23,7 @@ patched to one bound to that URL, so DATABASE_URL is never read.
 
 Database setup (as a superuser, on a throwaway PostgreSQL 17): apply
 tests/fixtures/postgres/supabase_shim.sql, migrations/bootstrap/app_role.sql
-and migrations 0001, 0003-0007, then give researchmind_app a password.
+and migrations 0001, 0003-0008, then give researchmind_app a password.
 Nothing else: in particular NOT `usage on schema auth`, which production's
 researchmind_app does not hold either.
 """

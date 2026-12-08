@@ -6,7 +6,7 @@
 -- project: Supabase already owns these objects.
 --
 -- Apply as the bootstrap superuser, BEFORE migrations/bootstrap/app_role.sql
--- and migrations 0001, 0003-0007 (0002 needs Supabase's storage schema and
+-- and migrations 0001, 0003-0008 (0002 needs Supabase's storage schema and
 -- is not part of these tests).
 --
 -- Production fidelity. Production reports
