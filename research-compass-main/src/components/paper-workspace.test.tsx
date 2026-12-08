@@ -310,3 +310,69 @@ describe("PaperAskPanel", () => {
     expect(screen.getAllByText("Retrieved").length).toBeGreaterThan(0);
   });
 });
+
+describe("PaperAskPanel — pages the answer cites but never read", () => {
+  // The production case: cited 4 and 8, given 8, 3, 12 and 3.
+  const GIVEN = [
+    { paper: "p.pdf", source: "p.pdf", page: 8, cited: true },
+    { paper: "p.pdf", source: "p.pdf", page: 3, cited: false },
+    { paper: "p.pdf", source: "p.pdf", page: 12, cited: false },
+    { paper: "p.pdf", source: "p.pdf", page: 3, cited: false },
+  ];
+
+  it("warns about page 4 and opens it in the viewer to check", async () => {
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "token", text: "It aggregates attention 【Page 4】【Page 8】." });
+      onEvent({ type: "done", citations: GIVEN, unsupported_pages: [4] });
+    });
+
+    const { onCitationClick } = renderPanel();
+    ask();
+
+    const note = await screen.findByRole("note", { name: "Citation check" });
+    expect(note).toHaveTextContent("cites page 4, but none of the passages it read");
+    fireEvent.click(screen.getByRole("button", { name: "Open page 4" }));
+    expect(onCitationClick).toHaveBeenCalledWith(4);
+  });
+
+  it("shows no warning when every cited page was read", async () => {
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "done", citations: GIVEN, unsupported_pages: [] });
+    });
+
+    renderPanel();
+    ask();
+
+    await screen.findAllByText("Retrieved");
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("lists two passages from one page as one entry", async () => {
+    (streamAskQuestion as any).mockImplementation(async (_q: string, onEvent: any) => {
+      onEvent({ type: "done", citations: GIVEN, unsupported_pages: [] });
+    });
+
+    renderPanel();
+    ask();
+
+    expect(await screen.findByText("· 2 passages")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Go to page 3" })).toHaveLength(1);
+  });
+
+  it("clears the warning when the next question is asked", async () => {
+    (streamAskQuestion as any)
+      .mockImplementationOnce(async (_q: string, onEvent: any) => {
+        onEvent({ type: "done", citations: GIVEN, unsupported_pages: [4] });
+      })
+      .mockImplementationOnce(async () => {
+        // Still streaming: no done frame yet.
+      });
+
+    renderPanel();
+    ask();
+    await screen.findByRole("note", { name: "Citation check" });
+
+    ask("and the datasets?");
+    await waitFor(() => expect(screen.queryByRole("note")).not.toBeInTheDocument());
+  });
+});

@@ -19,6 +19,7 @@ export interface SavedCitation {
   paper: string;
   source: string;
   page: number | string;
+  paper_id?: string;
   cited?: boolean;
 }
 
@@ -29,6 +30,12 @@ export interface LastAnswer {
   question: string;
   answer: string;
   citations: SavedCitation[];
+  /**
+   * Pages the answer cites but never read (lib/citation-check.ts), so a
+   * restored answer keeps its warning. Absent in entries saved before it
+   * existed, which read as none.
+   */
+  unsupportedPages?: number[];
 }
 
 function tabStorage(): Storage | null {
@@ -46,7 +53,15 @@ function isCitation(value: unknown): value is SavedCitation {
     typeof c.paper === "string" &&
     typeof c.source === "string" &&
     (typeof c.page === "number" || typeof c.page === "string") &&
+    (c.paper_id === undefined || typeof c.paper_id === "string") &&
     (c.cited === undefined || typeof c.cited === "boolean")
+  );
+}
+
+function isPageList(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.every((page) => typeof page === "number" && Number.isInteger(page) && page >= 1)
   );
 }
 
@@ -75,11 +90,17 @@ export function loadLastAnswer(userId: string): LastAnswer | null {
       typeof data.answer !== "string" ||
       !data.answer ||
       !Array.isArray(data.citations) ||
-      !data.citations.every(isCitation)
+      !data.citations.every(isCitation) ||
+      (data.unsupportedPages !== undefined && !isPageList(data.unsupportedPages))
     ) {
       return null;
     }
-    return { question: data.question, answer: data.answer, citations: data.citations };
+    return {
+      question: data.question,
+      answer: data.answer,
+      citations: data.citations,
+      ...(data.unsupportedPages ? { unsupportedPages: data.unsupportedPages } : {}),
+    };
   } catch {
     return null;
   }
