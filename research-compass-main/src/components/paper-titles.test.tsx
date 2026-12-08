@@ -16,8 +16,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, to, title }: any) => (
-    <a href={to} title={title}>
+  Link: ({ children, to, title, className }: any) => (
+    <a href={to} title={title} className={className}>
       {children}
     </a>
   ),
@@ -146,6 +146,21 @@ describe("sidebar names", () => {
     const entry = await screen.findByText("EIAD: Explainable Industrial Anomaly Detection");
     expect(entry.closest("a")).toHaveAttribute("title", "2503.14162v2.pdf");
     expect(screen.queryByText("2503.14162v2.pdf")).not.toBeInTheDocument();
+  });
+
+  it("cuts a long title with an ellipsis instead of widening the sidebar", async () => {
+    // jsdom has no layout, so this pins the three classes that make the cut:
+    // a flex child must be allowed to shrink (min-w-0) for truncate to work,
+    // and the nav must not offer a sideways scrollbar. Seen in production on
+    // 8 Dec 2026, once real titles replaced the short file names.
+    (getPapersDetailed as any).mockResolvedValue([EIAD]);
+
+    renderShell();
+
+    const label = await screen.findByText("EIAD: Explainable Industrial Anomaly Detection");
+    expect(label).toHaveClass("truncate");
+    expect(label.closest("a")).toHaveClass("min-w-0");
+    expect(label.closest("nav")).toHaveClass("overflow-x-hidden");
   });
 
   it("shows the file name when no title was found", async () => {

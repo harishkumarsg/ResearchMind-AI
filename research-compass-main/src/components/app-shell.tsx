@@ -268,7 +268,9 @@ export function AppShell({
               <span className="font-mono text-[10px]">{isMac ? "⌘K" : "Ctrl K"}</span>
             </button>
           </div>
-          <nav className="mt-3 flex-1 overflow-y-auto space-y-px px-3">
+          {/* overflow-x-hidden: a long paper title is cut with an ellipsis,
+              never a sideways scrollbar under the sidebar. */}
+          <nav className="mt-3 flex-1 space-y-px overflow-y-auto overflow-x-hidden px-3">
             {sidebarNav.map((item) => {
               const active = pathname === item.to;
               return (
@@ -304,7 +306,7 @@ export function AppShell({
                     <Link
                       to="/paper/$paperName"
                       params={{ paperName: p.title }}
-                      className="flex flex-1 items-center gap-2 rounded-md px-3 py-1.5 text-[12px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pl-3 pr-7 text-[12px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                       title={fileLabel(p.title)}
                     >
                       <FileText className="h-3 w-3 shrink-0" />
