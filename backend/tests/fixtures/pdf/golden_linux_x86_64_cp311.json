@@ -89,18 +89,18 @@
         {
           "chunk_count": 2,
           "chunk_id": 1,
-          "length": 860,
+          "length": 866,
           "page": 1,
-          "sha256": "2db4c00027d1d45d405919e037c99b88674556b98cfff0b84097da25b01646d6",
+          "sha256": "e49ab83a53481b3c9fbbd5f4acc59b39f06d6f8290dcebdaee345ba3dd9bca78",
           "start": 1196,
           "total_pages": 2
         },
         {
           "chunk_count": 1,
           "chunk_id": 0,
-          "length": 1325,
+          "length": 1331,
           "page": 2,
-          "sha256": "eaae832fbda1458d1484bd9ee953844ea18614f39e88b51f7c1c4a1a4740a612",
+          "sha256": "d7f01d6fc076ce6440079b0ecf16d51333a2cde0d7136fa11c84d2a5a88cd832",
           "start": 0,
           "total_pages": 2
         }
@@ -109,15 +109,15 @@
       "page_count": 2,
       "pages": [
         {
-          "cleaned_length": 2056,
-          "cleaned_sha256": "39c77ff0eda3e3ac8af668a57f9371924d73600f9c4618a7e0ca1a64cf3c1832",
+          "cleaned_length": 2062,
+          "cleaned_sha256": "f975cccd0fcc6bbbe62cded30d351e8abfdace926790b5ba475e26f70a977ead",
           "page": 1,
           "text_length": 2063,
           "text_sha256": "e57b19ed438d9587d101f97145e056273e79a7fc689ce61a2dd8abac6530010d"
         },
         {
-          "cleaned_length": 1325,
-          "cleaned_sha256": "eaae832fbda1458d1484bd9ee953844ea18614f39e88b51f7c1c4a1a4740a612",
+          "cleaned_length": 1331,
+          "cleaned_sha256": "d7f01d6fc076ce6440079b0ecf16d51333a2cde0d7136fa11c84d2a5a88cd832",
           "page": 2,
           "text_length": 1332,
           "text_sha256": "f150de48b43c16da4015fed9d24ff768a1188e23e9438fd4e72de0abc6f26faa"
@@ -175,7 +175,7 @@
   },
   "generated_by": "python -m tests.pdf_golden --write",
   "informational": {
-    "langchain-core": "1.7.3",
+    "langchain-core": "1.7.0",
     "mupdf": "1.28.5",
     "python_full": "3.11.18"
   }

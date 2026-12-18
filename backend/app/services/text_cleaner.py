@@ -14,12 +14,13 @@ def clean_text(text):
         text
     )
 
-    # Remove page numbers
+    # Remove page headers/footers: a line that is only "Page 4" or
+    # "Page 4 of 12". "Page 4" inside body text is kept.
     text = re.sub(
-        r"Page\s+\d+",
+        r"^[^\S\n]*Page[^\S\n]+\d+(?:[^\S\n]+of[^\S\n]+\d+)?[^\S\n]*$",
         "",
         text,
-        flags=re.IGNORECASE
+        flags=re.IGNORECASE | re.MULTILINE
     )
 
     # Collapse multiple blank lines

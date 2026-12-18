@@ -88,6 +88,18 @@ class TestTextCleanerBaseline(unittest.TestCase):
         self.assertNotIn("\n\n\n", cleaned)
         self.assertNotIn("\t", cleaned)
 
+    def test_page_reference_in_body_text_survives(self):
+        for body in ("The effect is shown on page 4.", "Page 4 lists the results."):
+            with self.subTest(body=body):
+                self.assertEqual(clean_text(body), body)
+
+    def test_standalone_page_header_or_footer_is_removed(self):
+        for label in ("Page 4", "  PAGE 4  ", "Page 4 of 12"):
+            with self.subTest(label=label):
+                self.assertEqual(
+                    clean_text(f"Before.\n{label}\nAfter."), "Before.\n\nAfter."
+                )
+
 
 class TestChunkerBaseline(unittest.TestCase):
     """Baseline for chunker.py's CURRENT per-call chunking behavior
